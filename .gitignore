@@ -1,0 +1,17 @@
+node_modules
+.next
+.env
+.env.local
+*.db
+*.db-*
+.test-tmp
+playwright-report
+test-results
+*.tsbuildinfo
+.DS_Store
+
+# Generazioni usate come esempi di studio; non fanno parte dell'app.
+/lineage/
+
+# Stato locale degli strumenti di sviluppo.
+/.superpowers/

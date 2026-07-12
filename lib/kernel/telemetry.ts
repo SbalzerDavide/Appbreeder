@@ -1,0 +1,120 @@
+import type { Client } from '@libsql/client'
+import { newId } from './ids'
+
+export const EVENT_TYPES = ['pageview', 'click', 'input', 'scroll', 'heartbeat', 'error'] as const
+export type EventType = (typeof EVENT_TYPES)[number]
+
+export type RawEvent = {
+  type: string
+  selector?: string
+  text?: string | null
+  len?: number
+  x?: number
+  y?: number
+  path?: string
+  meta?: Record<string, unknown>
+  /** Timestamp lato client (Date.now() alla cattura). */
+  t?: number
+  /** Contatore monotono per page-load: ordina gli eventi dentro un batch. */
+  seq?: number
+}
+
+export type EventContext = {
+  sessionId: string
+  userId: string
+  branchId: string | null
+  generation: number | null
+}
+
+const MAX_TEXT = 120
+// Limite superiore per meta.len: valori oltre questa soglia sono assurdi e vengono bloccati qui.
+const MAX_LEN = 10_000
+// Meta serializzato oltre questa soglia viene scartato (tenendo solo len per gli input).
+const MAX_META_JSON = 1024
+// client_ts plausibile: non nel passato remoto né oltre l'anno 2100.
+const MIN_CLIENT_TS = 1_000_000_000_000 // 2001
+const MAX_CLIENT_TS = 4_102_444_800_000 // 2100
+// seq oltre questa soglia è assurdo (nessuna pagina genera 10M eventi).
+const MAX_SEQ = 10_000_000
+
+function asNumber(v: unknown): number | undefined {
+  return typeof v === 'number' && Number.isFinite(v) ? Math.trunc(v) : undefined
+}
+
+function asString(v: unknown, max: number): string | undefined {
+  return typeof v === 'string' ? v.slice(0, max) : undefined
+}
+
+export function validateEvent(input: unknown): RawEvent | null {
+  if (typeof input !== 'object' || input === null) return null
+  const o = input as Record<string, unknown>
+  const type = o.type
+  if (typeof type !== 'string' || !(EVENT_TYPES as readonly string[]).includes(type)) return null
+
+  const ev: RawEvent = { type }
+  const selector = asString(o.selector, 300)
+  if (selector) ev.selector = selector
+  const path = asString(o.path, 300)
+  if (path) ev.path = path
+  const x = asNumber(o.x); if (x !== undefined) ev.x = x
+  const y = asNumber(o.y); if (y !== undefined) ev.y = y
+
+  // Timestamp/sequenza lato client: interi non negativi, valori assurdi scartati.
+  const t = asNumber(o.t)
+  if (t !== undefined && t >= MIN_CLIENT_TS && t <= MAX_CLIENT_TS) ev.t = t
+  const seq = asNumber(o.seq)
+  if (seq !== undefined && seq >= 0 && seq <= MAX_SEQ) ev.seq = seq
+
+  let meta = (typeof o.meta === 'object' && o.meta !== null) ? { ...(o.meta as Record<string, unknown>) } : {}
+  // PRIVACY (difesa in profondità): un eventuale `text` dentro meta viene sempre scartato.
+  delete meta.text
+
+  if (type === 'input') {
+    // PRIVACY: mai memorizzare il contenuto digitato dall'utente. Il client invia solo la
+    // lunghezza numerica pre-calcolata; un eventuale `text` in arrivo non viene mai letto.
+    const len = asNumber(o.len)
+    meta.len = len === undefined ? 0 : Math.min(Math.max(0, len), MAX_LEN)
+    ev.text = null
+  } else {
+    // Testo derivato dagli elementi UI (es. etichette dei bottoni), non contenuto digitato.
+    const text = asString(o.text, MAX_TEXT)
+    if (text) ev.text = text
+  }
+
+  // Cap anti-abuso: meta serializzato oltre MAX_META_JSON viene scartato in blocco
+  // (per gli input si conserva il solo meta.len, che è sempre piccolo e serve al contratto).
+  try {
+    if (JSON.stringify(meta).length > MAX_META_JSON) {
+      meta = type === 'input' ? { len: meta.len } : {}
+    }
+  } catch {
+    meta = type === 'input' ? { len: meta.len } : {}
+  }
+
+  if (Object.keys(meta).length > 0) ev.meta = meta
+  return ev
+}
+
+export async function insertEvents(
+  client: Client, ctx: EventContext, events: unknown[]
+): Promise<number> {
+  const valid = events.map(validateEvent).filter((e): e is RawEvent => e !== null)
+  if (valid.length === 0) return 0
+  const now = Date.now()
+  await client.batch(
+    valid.map((e) => ({
+      sql: `INSERT INTO events
+            (id, session_id, user_id, branch_id, generation, type, selector, text, x, y, path, meta, client_ts, seq, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      args: [
+        newId(), ctx.sessionId, ctx.userId, ctx.branchId, ctx.generation,
+        e.type, e.selector ?? null, e.text ?? null,
+        e.x ?? null, e.y ?? null, e.path ?? null,
+        e.meta ? JSON.stringify(e.meta) : null,
+        e.t ?? null, e.seq ?? null, now,
+      ],
+    })),
+    'write'
+  )
+  return valid.length
+}
