@@ -9,14 +9,14 @@ afterEach(() => { teardown?.(); teardown = null })
 describe('branches', () => {
   it('listAliveBranches ritorna solo i rami alive', async () => {
     const { client, cleanup } = await makeTestDb(); teardown = cleanup
-    await initSchema(client) // seed: rosso alive
+    await initSchema(client) // seed: rosso e viola alive
     await client.execute({
       sql: `INSERT INTO branches (id, status, born_generation, current_generation, created_at)
             VALUES ('blu', 'archived', 3, 5, ?)`,
       args: [Date.now()],
     })
     const alive = await listAliveBranches(client)
-    expect(alive.map((b) => b.id)).toEqual(['rosso'])
+    expect(alive.map((b) => b.id).sort()).toEqual(['rosso', 'viola'])
   })
 
   it('getBranch ritorna il ramo con la generazione corrente', async () => {
