@@ -1,26 +1,14 @@
-.wrap { min-height: 100vh; display: grid; place-content: center; gap: 24px; }
-.btn { padding: 12px 20px; font-size: 16px; cursor: pointer; }
-.field { padding: 10px; font: inherit; font-size: 16px; line-height: 1.4; width: 260px; border: 1px solid #ccc; border-radius: 6px; resize: none; overflow: hidden; }
-.nudge { animation: nudge 0.3s ease; border-color: #d33; }
-@keyframes nudge {
-  10%, 90% { transform: translateX(-2px); }
-  20%, 80% { transform: translateX(4px); }
-  30%, 50%, 70% { transform: translateX(-6px); }
-  40%, 60% { transform: translateX(6px); }
-}
-.drag { width: 80px; height: 80px; background: #ccc; border-radius: 12px; touch-action: none; cursor: grab; }
-.tapped { animation: tap 0.22s ease; }
-@keyframes tap {
-  0% { background: #ccc; }
-  40% { background: #999; }
-  100% { background: #ccc; }
-}
-.list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; width: 260px; }
-.item { padding: 8px 10px; border: 1px solid #ddd; border-radius: 8px; font-size: 14px; word-break: break-word; white-space: pre-wrap; cursor: pointer; user-select: none; transition: opacity 0.2s ease; }
-.justAdded { animation: justAdded 0.5s ease; }
-@keyframes justAdded {
-  0% { background: #e6e6e6; border-color: #999; }
-  100% { background: transparent; border-color: #ddd; }
-}
-.itemDone { text-decoration: line-through; opacity: 0.55; }
-.meta { display: block; margin-top: 4px; font-size: 11px; color: #999; text-decoration: none; }
+.pagina { min-height: 100vh; display: flex; flex-direction: column; align-items: center; gap: 24px; padding: 12vh 24px 20vh; }
+.campo { padding: 10px; font-size: 16px; width: min(420px, 90vw); }
+.bottone { padding: 12px 20px; font-size: 16px; cursor: pointer; }
+.scossa { animation: scossa 0.3s; }
+@keyframes scossa { 25% { transform: translateX(-6px); } 75% { transform: translateX(6px); } }
+.restanti { width: min(420px, 90vw); text-align: right; font-size: 12px; color: #999; }
+.muro { list-style: none; margin: 0; padding: 0; width: min(420px, 90vw); display: flex; flex-direction: column; gap: 8px; }
+.voce { border: 1px solid #ccc; border-radius: 6px; padding: 8px 12px; font-size: 14px; display: flex; justify-content: space-between; gap: 12px; overflow-wrap: anywhere; }
+.quando { color: #999; font-size: 12px; white-space: nowrap; align-self: flex-start; }
+.numero { font-size: 56px; padding: 8px 28px; background: none; border: none; cursor: pointer; font-variant-numeric: tabular-nums; color: inherit; }
+.distanza { height: 55vh; }
+.mattonelle { display: grid; grid-template-columns: repeat(10, 36px); gap: 8px; }
+.mattonella { width: 36px; height: 36px; border: 1px solid #bbb; border-radius: 6px; background: #eee; cursor: pointer; padding: 0; }
+.accesa { background: #666; }

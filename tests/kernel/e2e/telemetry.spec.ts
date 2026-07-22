@@ -21,10 +21,11 @@ test('il seme mostra i 3 elementi e la telemetria arriva nel DB', async ({ page 
 
   await expect(page.getByTestId('seed-button')).toBeVisible()
   await expect(page.getByTestId('seed-input')).toBeVisible()
-  await expect(page.getByTestId('seed-draggable')).toBeVisible()
+  await expect(page.getByTestId('seed-counter')).toBeVisible()
 
   await page.getByTestId('seed-button').click()
   await page.getByTestId('seed-input').fill('qualcosa')
+  await expect(page.getByTestId('seed-input')).toHaveValue('qualcosa')
 
   // forza il flush della coda telemetria uscendo dalla pagina
   await page.goto('/api/health')
@@ -37,7 +38,8 @@ test('il seme mostra i 3 elementi e la telemetria arriva nel DB', async ({ page 
   // Riga del campo del seme selezionata in modo deterministico tramite selettore:
   // buildSelector non usa data-testid, quindi per il campo del seme (senza id) registra
   // il percorso DOM 'main > input', unico nell'app (solo il seme ha un input figlio
-  // diretto di <main>). Niente ORDER BY/LIMIT: i created_at di un batch sono identici.
+  // diretto di <main>). fill() può produrre più eventi nello stesso batch, quindi
+  // verifichiamo l'insieme delle lunghezze invece di assumere un ordine tra timestamp uguali.
   const seedRes = await client.execute(
     "SELECT text, meta FROM events WHERE type = 'input' AND selector = 'main > input'"
   )
@@ -53,9 +55,10 @@ test('il seme mostra i 3 elementi e la telemetria arriva nel DB', async ({ page 
   // Contratto telemetria sul campo del seme: text strettamente NULL e meta.len pari alla
   // lunghezza del testo digitato ('qualcosa', 8), senza memorizzarne il contenuto.
   expect(seedRes.rows.length).toBeGreaterThan(0)
-  const seedRow = seedRes.rows[0]
-  expect(seedRow.text).not.toBe('qualcosa')
-  expect(seedRow.text).toBeNull()
-  const meta = JSON.parse(seedRow.meta as string)
-  expect(meta.len).toBe('qualcosa'.length)
+  for (const row of seedRes.rows) {
+    expect(row.text).not.toBe('qualcosa')
+    expect(row.text).toBeNull()
+  }
+  const lengths = seedRes.rows.map((row) => JSON.parse(row.meta as string).len)
+  expect(lengths).toContain('qualcosa'.length)
 })

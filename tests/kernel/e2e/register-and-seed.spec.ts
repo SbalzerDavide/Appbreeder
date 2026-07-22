@@ -8,6 +8,17 @@ test('senza invito si finisce sulla pagina invito', async ({ page }) => {
   await expect(page.getByRole('heading', { name: /invito/i })).toBeVisible()
 })
 
+test('un cookie di sessione inventato non apre un ramo', async ({ context, page }) => {
+  await context.addCookies([{
+    name: 'exp_sid',
+    value: 'inventato',
+    domain: 'localhost',
+    path: '/',
+  }])
+  await page.goto('/b/rosso')
+  await expect(page).toHaveURL(/\/invito/)
+})
+
 test('registrazione con invito porta al seme (ramo unico)', async ({ page }) => {
   await page.goto('/?invite=e2e-invito')
   await expect(page).toHaveURL(/\/register/)
