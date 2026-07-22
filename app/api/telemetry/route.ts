@@ -1,7 +1,7 @@
 import { getDb } from '@/lib/kernel/db'
 import { readSessionCookie } from '@/lib/kernel/session-cookie'
 import { getSession, touchSession } from '@/lib/kernel/sessions'
-import { insertEvents } from '@/lib/kernel/telemetry'
+import { insertAttributedEvents } from '@/lib/kernel/telemetry'
 
 export const runtime = 'nodejs'
 
@@ -22,11 +22,9 @@ export async function POST(req: Request) {
     ? (body as { events: unknown[] }).events.slice(0, MAX_BATCH)
     : []
 
-  await insertEvents(db, {
+  await insertAttributedEvents(db, {
     sessionId: session.id,
     userId: session.user_id,
-    branchId: session.branch_id,
-    generation: session.generation,
   }, events)
 
   // session.id è l'hash del token (contratto di getSession): touchSession non ri-hasha.

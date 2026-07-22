@@ -35,9 +35,15 @@ Vedi `.env.example`. Le principali:
 
 - `TURSO_KERNEL_URL` / `TURSO_KERNEL_TOKEN` — DB del kernel (in locale: `file:./local-kernel.db`).
 - `INVITE_CODE` — codice d'invito condiviso con la cerchia.
+- `SESSION_SECRET` — segreto lungo e casuale per firmare i cookie di sessione;
+  cambiarlo invalida tutte le sessioni esistenti.
 - `ADMIN_TOKEN` — abilita `/admin/lineage`: la prima visita con `?token=<ADMIN_TOKEN>`
   imposta un cookie httpOnly e rimuove il token dall'URL; le visite successive passano
   con il solo cookie.
+
+Dopo questo aggiornamento, esegui nuovamente `npm run db:init` per creare in modo
+idempotente la tabella del rate limit. I vecchi cookie non firmati non sono più
+validi: gli utenti dovranno effettuare nuovamente il login e riacquisire l'invito.
 
 ### Convenzione per-ramo
 

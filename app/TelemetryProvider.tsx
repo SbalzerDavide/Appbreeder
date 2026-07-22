@@ -1,7 +1,9 @@
 'use client'
 import { useEffect, useRef } from 'react'
 import { usePathname } from 'next/navigation'
-import { buildSelector, clickTextTarget, isProtectedInput, throttle } from '@/lib/kernel/telemetry-client'
+import {
+  buildSelector, clickTextTarget, deliverTelemetry, isProtectedInput, throttle,
+} from '@/lib/kernel/telemetry-client'
 
 type Ev = {
   type: string; selector?: string; text?: string; len?: number
@@ -19,17 +21,15 @@ export default function TelemetryProvider() {
     let seq = 0
     const path = () => window.location.pathname
 
+    const push = (e: Ev) => {
+      queue.push({ ...e, path: path(), t: Date.now(), seq: seq++ })
+      if (queue.length >= 20) flush()
+    }
     const flush = () => {
       if (queue.length === 0) return
       const payload = JSON.stringify({ events: queue })
       queue = []
-      const blob = new Blob([payload], { type: 'application/json' })
-      if (navigator.sendBeacon) navigator.sendBeacon('/api/telemetry', blob)
-      else fetch('/api/telemetry', { method: 'POST', body: payload, keepalive: true })
-    }
-    const push = (e: Ev) => {
-      queue.push({ ...e, path: path(), t: Date.now(), seq: seq++ })
-      if (queue.length >= 20) flush()
+      deliverTelemetry(payload)
     }
     pushRef.current = push
 

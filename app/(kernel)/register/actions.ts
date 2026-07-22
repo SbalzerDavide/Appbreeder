@@ -5,8 +5,11 @@ import { createUser, NicknameTakenError } from '@/lib/kernel/users'
 import { createSession } from '@/lib/kernel/sessions'
 import { setSessionCookie } from '@/lib/kernel/session-cookie'
 import { isValidDemographics } from '@/lib/kernel/enums'
+import { hasValidInviteCookie } from '@/lib/kernel/invite-cookie'
 
 export async function register(formData: FormData): Promise<void> {
+  if (!(await hasValidInviteCookie())) redirect('/invito')
+
   const nickname = String(formData.get('nickname') ?? '').trim()
   const pin = String(formData.get('pin') ?? '')
   const demo = {
@@ -17,7 +20,10 @@ export async function register(formData: FormData): Promise<void> {
   }
   const consent = formData.get('consent')
 
-  if (nickname.length < 2 || pin.length < 4 || !consent || !isValidDemographics(demo)) {
+  if (
+    nickname.length < 2 || nickname.length > 24 || pin.length < 4 || pin.length > 12 ||
+    !consent || !isValidDemographics(demo)
+  ) {
     redirect('/register?err=' + encodeURIComponent('Dati non validi o consenso mancante.'))
   }
 

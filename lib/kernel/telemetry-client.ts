@@ -73,3 +73,24 @@ export function throttle<T extends (...args: never[]) => void>(fn: T, ms: number
     }
   }) as T
 }
+
+export function deliverTelemetry(payload: string, endpoint = '/api/telemetry'): void {
+  const fallback = () => {
+    void fetch(endpoint, {
+      method: 'POST',
+      body: payload,
+      keepalive: true,
+      headers: { 'Content-Type': 'application/json' },
+    }).catch(() => {})
+  }
+
+  try {
+    if (typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
+      const blob = new Blob([payload], { type: 'application/json' })
+      if (navigator.sendBeacon(endpoint, blob)) return
+    }
+  } catch {
+    // Il fallback fetch copre anche implementazioni di sendBeacon difettose.
+  }
+  fallback()
+}

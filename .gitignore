@@ -15,3 +15,4 @@ test-results
 
 # Stato locale degli strumenti di sviluppo.
 /.superpowers/
+.sim-utenti/

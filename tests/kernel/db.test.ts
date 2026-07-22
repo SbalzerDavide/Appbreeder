@@ -14,7 +14,7 @@ describe('schema kernel', () => {
     )
     const names = res.rows.map((r) => r.name)
     expect(names).toEqual(
-      expect.arrayContaining(['branches', 'events', 'generations', 'sessions', 'users'])
+      expect.arrayContaining(['branches', 'events', 'generations', 'login_attempts', 'sessions', 'users'])
     )
   })
 

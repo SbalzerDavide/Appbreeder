@@ -1,6 +1,6 @@
 import { describe, it, expect, afterEach } from 'vitest'
 import { initSchema } from '@/lib/kernel/db'
-import { validateEvent, insertEvents } from '@/lib/kernel/telemetry'
+import { validateEvent, insertAttributedEvents, insertEvents } from '@/lib/kernel/telemetry'
 import { makeTestDb } from './helpers/testdb'
 
 let teardown: (() => void) | null = null
@@ -122,5 +122,48 @@ describe('insertEvents', () => {
     expect(Number(byType.heartbeat.seq)).toBe(1)
     expect(byType.pageview.client_ts).toBeNull()
     expect(byType.pageview.seq).toBeNull()
+  })
+})
+
+describe('insertAttributedEvents', () => {
+  it('attribuisce ogni gruppo al ramo del path e non eredita il ramo precedente', async () => {
+    const { client, cleanup } = await makeTestDb(); teardown = cleanup
+    await initSchema(client)
+    await client.batch([
+      {
+        sql: `INSERT INTO branches
+              (id, status, parent_id, born_generation, current_generation, created_at)
+              VALUES ('blu', 'alive', 'rosso', 1, 4, 1)`,
+        args: [],
+      },
+      {
+        sql: `INSERT INTO generations (branch_id, number, model, created_at)
+              VALUES ('blu', 4, 'test', 1)`,
+        args: [],
+      },
+    ], 'write')
+
+    await insertAttributedEvents(client, { sessionId: 's1', userId: 'u1' }, [
+      { type: 'pageview', path: '/b/rosso' },
+      { type: 'click', path: '/b/blu/pagina', selector: 'button' },
+      { type: 'input', path: '/b/blu/pagina', selector: 'input', len: 8 },
+      { type: 'heartbeat', path: '/fuori' },
+      { type: 'error', path: '/b/inesistente', text: 'boom' },
+    ])
+
+    const result = await client.execute(
+      'SELECT type, branch_id, generation FROM events ORDER BY type'
+    )
+    const byType = Object.fromEntries(result.rows.map((row) => [String(row.type), row]))
+    expect(byType.pageview.branch_id).toBe('rosso')
+    expect(Number(byType.pageview.generation)).toBe(0)
+    expect(byType.click.branch_id).toBe('blu')
+    expect(Number(byType.click.generation)).toBe(4)
+    const input = result.rows.find((row) => row.type === 'input')
+    expect(input?.branch_id).toBe('blu')
+    const inputRow = await client.execute("SELECT meta FROM events WHERE type = 'input'")
+    expect(JSON.parse(String(inputRow.rows[0].meta)).len).toBe(8)
+    expect(byType.heartbeat.branch_id).toBeNull()
+    expect(byType.error.branch_id).toBeNull()
   })
 })

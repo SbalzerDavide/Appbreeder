@@ -1,6 +1,8 @@
 // @vitest-environment happy-dom
 import { describe, it, expect, vi } from 'vitest'
-import { buildSelector, clickTextTarget, isProtectedInput, throttle } from '@/lib/kernel/telemetry-client'
+import {
+  buildSelector, clickTextTarget, deliverTelemetry, isProtectedInput, throttle,
+} from '@/lib/kernel/telemetry-client'
 
 describe('buildSelector', () => {
   it('usa l\'id quando presente', () => {
@@ -105,5 +107,49 @@ describe('throttle', () => {
     t()
     expect(spy).toHaveBeenCalledTimes(2)
     vi.useRealTimers()
+  })
+})
+
+describe('deliverTelemetry', () => {
+  it('non usa fetch quando sendBeacon accetta il payload', () => {
+    const sendBeacon = vi.fn(() => true)
+    const fetchMock = vi.fn(() => Promise.resolve(new Response()))
+    vi.stubGlobal('navigator', { sendBeacon })
+    vi.stubGlobal('fetch', fetchMock)
+
+    deliverTelemetry('{"events":[]}')
+
+    expect(sendBeacon).toHaveBeenCalledOnce()
+    expect(fetchMock).not.toHaveBeenCalled()
+    vi.unstubAllGlobals()
+  })
+
+  it.each([
+    ['rifiuta', vi.fn(() => false)],
+    ['lancia', vi.fn(() => { throw new Error('quota') })],
+  ])('usa fetch quando sendBeacon %s', (_label, sendBeacon) => {
+    const fetchMock = vi.fn(() => Promise.resolve(new Response()))
+    vi.stubGlobal('navigator', { sendBeacon })
+    vi.stubGlobal('fetch', fetchMock)
+
+    deliverTelemetry('{"events":[]}')
+
+    expect(fetchMock).toHaveBeenCalledWith('/api/telemetry', expect.objectContaining({
+      method: 'POST',
+      keepalive: true,
+      headers: { 'Content-Type': 'application/json' },
+    }))
+    vi.unstubAllGlobals()
+  })
+
+  it('usa fetch quando sendBeacon non è disponibile', () => {
+    const fetchMock = vi.fn(() => Promise.resolve(new Response()))
+    vi.stubGlobal('navigator', {})
+    vi.stubGlobal('fetch', fetchMock)
+
+    deliverTelemetry('{"events":[]}')
+
+    expect(fetchMock).toHaveBeenCalledOnce()
+    vi.unstubAllGlobals()
   })
 })

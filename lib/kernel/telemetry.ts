@@ -1,5 +1,7 @@
 import type { Client } from '@libsql/client'
 import { newId } from './ids'
+import { branchIdFromPath } from './branch-path'
+import { getBranch } from './branches'
 
 export const EVENT_TYPES = ['pageview', 'click', 'input', 'scroll', 'heartbeat', 'error'] as const
 export type EventType = (typeof EVENT_TYPES)[number]
@@ -25,6 +27,8 @@ export type EventContext = {
   branchId: string | null
   generation: number | null
 }
+
+export type SessionEventContext = Pick<EventContext, 'sessionId' | 'userId'>
 
 const MAX_TEXT = 120
 // Limite superiore per meta.len: valori oltre questa soglia sono assurdi e vengono bloccati qui.
@@ -73,7 +77,9 @@ export function validateEvent(input: unknown): RawEvent | null {
     // PRIVACY: mai memorizzare il contenuto digitato dall'utente. Il client invia solo la
     // lunghezza numerica pre-calcolata; un eventuale `text` in arrivo non viene mai letto.
     const len = asNumber(o.len)
-    meta.len = len === undefined ? 0 : Math.min(Math.max(0, len), MAX_LEN)
+    const normalizedLen = len === undefined ? 0 : Math.min(Math.max(0, len), MAX_LEN)
+    ev.len = normalizedLen
+    meta.len = normalizedLen
     ev.text = null
   } else {
     // Testo derivato dagli elementi UI (es. etichette dei bottoni), non contenuto digitato.
@@ -117,4 +123,29 @@ export async function insertEvents(
     'write'
   )
   return valid.length
+}
+
+export async function insertAttributedEvents(
+  client: Client, session: SessionEventContext, events: unknown[]
+): Promise<number> {
+  const valid = events.map(validateEvent).filter((event): event is RawEvent => event !== null)
+  const groups = new Map<string | null, RawEvent[]>()
+  for (const event of valid) {
+    const branchId = branchIdFromPath(event.path)
+    const group = groups.get(branchId) ?? []
+    group.push(event)
+    groups.set(branchId, group)
+  }
+
+  let inserted = 0
+  for (const [requestedBranchId, group] of groups) {
+    const branch = requestedBranchId ? await getBranch(client, requestedBranchId) : null
+    const alive = branch?.status === 'alive' ? branch : null
+    inserted += await insertEvents(client, {
+      ...session,
+      branchId: alive?.id ?? null,
+      generation: alive?.current_generation ?? null,
+    }, group)
+  }
+  return inserted
 }
