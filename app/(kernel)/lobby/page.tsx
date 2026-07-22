@@ -12,6 +12,7 @@ const COLOR_MAP: Record<string, string> = {
   blu: '#2980b9',
   verde: '#27ae60',
   giallo: '#f1c40f',
+  viola: '#8e44ad',
 }
 const FALLBACK_COLOR = '#7f8c8d'
 
