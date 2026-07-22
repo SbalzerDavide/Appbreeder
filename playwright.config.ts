@@ -15,6 +15,7 @@ export default defineConfig({
     env: {
       TURSO_KERNEL_URL: 'file:./.test-tmp/e2e-kernel.db',
       TURSO_BRANCH_ROSSO_URL: 'file:./.test-tmp/e2e-branch-rosso.db',
+      TURSO_BRANCH_VIOLA_URL: 'file:./.test-tmp/e2e-branch-viola.db',
       INVITE_CODE: 'e2e-invito',
       SESSION_SECRET: 'e2e-session-secret-long-enough-for-tests',
       ADMIN_TOKEN: 'e2e-admin',

@@ -7,7 +7,7 @@ const rootDir = path.dirname(fileURLToPath(import.meta.url))
 export default defineConfig({
   test: {
     environment: 'node',
-    include: ['tests/kernel/**/*.test.ts'],
+    include: ['tests/kernel/**/*.test.ts', 'tests/viola/**/*.test.ts'],
     globals: true,
   },
   resolve: {
