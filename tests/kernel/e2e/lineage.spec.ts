@@ -11,7 +11,9 @@ test('lineage: ?token= imposta il cookie, redirige senza query e mostra il regis
   await expect(page).toHaveURL(/\/admin\/lineage$/)
   await expect(page.getByRole('heading', { name: /registro/i })).toBeVisible()
   await expect(page.getByText('rosso')).toBeVisible()
-  await expect(page.getByText('seed')).toBeVisible()
+  await expect(page.getByText('viola')).toBeVisible()
+  // due rami di genesi → due generazioni 0 con model 'seed' nel registro
+  await expect(page.getByText('seed')).toHaveCount(2)
 
   // Le richieste successive passano con il solo cookie httpOnly, senza token in URL.
   await page.goto('/admin/lineage')

@@ -12,6 +12,8 @@ async function registerAndEnter(page: import('@playwright/test').Page) {
   await page.getByLabel('Professione').selectOption('tecnico/IT')
   await page.getByLabel(/acconsento/i).check()
   await page.getByRole('button', { name: /entra/i }).click()
+  await expect(page).toHaveURL(/\/lobby/)
+  await page.getByRole('button', { name: /rosso/ }).click()
   await expect(page).toHaveURL(/\/b\/rosso/)
   return nick
 }

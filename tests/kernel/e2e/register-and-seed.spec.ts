@@ -19,7 +19,7 @@ test('un cookie di sessione inventato non apre un ramo', async ({ context, page 
   await expect(page).toHaveURL(/\/invito/)
 })
 
-test('registrazione con invito porta al seme (ramo unico)', async ({ page }) => {
+test('registrazione con invito porta alla lobby; la card apre il ramo', async ({ page }) => {
   await page.goto('/?invite=e2e-invito')
   await expect(page).toHaveURL(/\/register/)
 
@@ -32,5 +32,9 @@ test('registrazione con invito porta al seme (ramo unico)', async ({ page }) => 
   await page.getByLabel(/acconsento/i).check()
   await page.getByRole('button', { name: /entra/i }).click()
 
+  // con due rami vivi si atterra sulla lobby: una card per ramo
+  await expect(page).toHaveURL(/\/lobby/)
+  await expect(page.getByRole('button', { name: /viola/ })).toBeVisible()
+  await page.getByRole('button', { name: /rosso/ }).click()
   await expect(page).toHaveURL(/\/b\/rosso/)
 })

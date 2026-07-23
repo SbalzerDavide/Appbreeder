@@ -2,14 +2,16 @@ import { test, expect, type Page } from '@playwright/test'
 
 // Contratto bloccante: ciò che il gate notturno del Piano 2 verificherà a ogni generazione.
 
-// Con 2+ rami vivi la home instrada verso /lobby: il contratto deve sopravvivere
-// alla nascita di nuovi rami, quindi dalla lobby si entra nel primo ramo disponibile.
+// Con 2+ rami vivi la home instrada verso /lobby. Le asserzioni che seguono
+// verificano il contratto del seme del ROSSO (seed-button), quindi dalla lobby
+// si entra esplicitamente in quel ramo: la lobby mescola le card per utente e
+// il primo ramo disponibile potrebbe essere un seme diverso.
 async function enterAliveBranch(page: Page) {
   await page.waitForURL(/\/(b\/[a-z]+|lobby)/)
   if (new URL(page.url()).pathname === '/lobby') {
-    await page.locator('form button[type="submit"]').first().click()
+    await page.getByRole('button', { name: /rosso/ }).click()
   }
-  await expect(page).toHaveURL(/\/b\/[a-z]+/)
+  await expect(page).toHaveURL(/\/b\/rosso/)
 }
 
 test('health risponde ok', async ({ request }) => {
