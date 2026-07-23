@@ -9,11 +9,10 @@ export async function spingi(direzione: number): Promise<number> {
   const adesso = Date.now()
   await assicuraStoria(c, adesso)
   const r = await c.execute('SELECT valore, aggiornato_a FROM fune WHERE id = 1')
-  const attuale = decadi(
-    Number(r.rows[0]?.valore ?? 0),
-    Number(r.rows[0]?.aggiornato_a ?? adesso),
-    adesso
-  )
+  const riga = r.rows[0]
+  // senza riga fune niente spinta né evento in `spinte`: db() la crea al primo accesso
+  if (!riga) return 0
+  const attuale = decadi(Number(riga.valore), Number(riga.aggiornato_a), adesso)
   const dir = Math.trunc(Number(direzione))
   if (dir !== 1 && dir !== -1) return attuale
   const nuovo = spinta(attuale, dir)

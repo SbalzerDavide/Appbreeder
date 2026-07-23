@@ -46,5 +46,8 @@ describe('fisica della fune', () => {
     expect(percento(-LIMITE)).toBe('0%')
     expect(percento(LIMITE)).toBe('100%')
     expect(percento(PASSO)).toBe('52%')
+    // valori fuori scala (es. mutazioni future dei limiti) restano sulla traccia
+    expect(percento(LIMITE * 2)).toBe('100%')
+    expect(percento(-LIMITE * 2)).toBe('0%')
   })
 })

@@ -32,6 +32,8 @@ export function chiaveGiorno(ts: number): string {
 }
 
 // Posizione CSS dell'ago sulla traccia: -LIMITE → 0%, 0 → 50%, +LIMITE → 100%.
+// Input fuori scala (possibile dopo mutazioni future dei limiti) resta sulla traccia.
 export function percento(valore: number): string {
-  return `${((valore + LIMITE) / (2 * LIMITE)) * 100}%`
+  const v = Math.max(-LIMITE, Math.min(LIMITE, valore))
+  return `${((v + LIMITE) / (2 * LIMITE)) * 100}%`
 }
