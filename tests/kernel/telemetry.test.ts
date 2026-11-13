@@ -9,7 +9,6 @@ afterEach(() => { teardown?.(); teardown = null })
 describe('validateEvent', () => {
   it('accetta un click valido', () => {
     const e = validateEvent({ type: 'click', selector: 'button', text: 'ciao', x: 10, y: 20 })
-    // Il testo di un click è derivato dagli elementi UI (etichetta), non contenuto digitato: si conserva.
     expect(e).toMatchObject({ type: 'click', selector: 'button', text: 'ciao' })
   })
   it('rifiuta un tipo sconosciuto', () => {
@@ -19,10 +18,24 @@ describe('validateEvent', () => {
     expect(validateEvent(null)).toBeNull()
     expect(validateEvent('x')).toBeNull()
   })
-  it('per gli eventi input accetta len numerico e lo salva in meta.len (privacy)', () => {
-    const e = validateEvent({ type: 'input', selector: 'input#a', len: 7 })
-    expect(e?.text).toBeNull()
+  it('per gli eventi input conserva il testo digitato e la lunghezza in meta.len', () => {
+    const e = validateEvent({ type: 'input', selector: 'input#a', text: 'ciao mo', len: 7 })
+    expect(e?.text).toBe('ciao mo')
     expect(e?.meta).toMatchObject({ len: 7 })
+  })
+  it('per gli eventi input senza len ricava la lunghezza dal testo', () => {
+    expect(validateEvent({ type: 'input', text: 'cinque' })?.meta).toMatchObject({ len: 6 })
+  })
+  it('tronca il testo digitato a 2000 caratteri e quello dei click a 120', () => {
+    const lungo = 'z'.repeat(5000)
+    expect(validateEvent({ type: 'input', text: lungo, len: 5000 })?.text).toHaveLength(2000)
+    expect(validateEvent({ type: 'input', text: lungo, len: 5000 })?.meta).toMatchObject({ len: 5000 })
+    expect(validateEvent({ type: 'click', text: lungo })?.text).toHaveLength(120)
+  })
+  it('un input con testo vuoto registra text null e len 0', () => {
+    const e = validateEvent({ type: 'input', text: '', len: 0 })
+    expect(e?.text).toBeNull()
+    expect(e?.meta).toMatchObject({ len: 0 })
   })
   it('normalizza valori di len assurdi o mancanti', () => {
     expect(validateEvent({ type: 'input', len: -5 })?.meta).toMatchObject({ len: 0 })
@@ -75,31 +88,27 @@ describe('insertEvents', () => {
     expect(rows.rows[0].user_id).toBe('u1')
   })
 
-  it('un evento input arrivato con un campo text non persiste mai il contenuto (difesa in profondità)', async () => {
+  it('un evento input persiste il testo digitato nella colonna text', async () => {
     const { client, cleanup } = await makeTestDb(); teardown = cleanup
     await initSchema(client)
     const ctx = { sessionId: 's1', userId: 'u1', branchId: 'rosso', generation: 0 }
     const n = await insertEvents(client, ctx, [
       {
         type: 'input',
-        selector: 'input#segreti',
-        text: 'segretissimo',
-        len: 12,
-        meta: { text: 'altro-segreto', campagna: 'ok' },
+        selector: 'main > textarea',
+        text: 'vorrei poter rispondere alle voci',
+        len: 33,
+        meta: { text: 'duplicato in meta', campagna: 'ok' },
       },
     ])
     expect(n).toBe(1)
     const res = await client.execute('SELECT * FROM events')
     expect(res.rows).toHaveLength(1)
     const row = res.rows[0]
-    // La colonna text è sempre NULL: il contenuto digitato non viene mai memorizzato.
-    expect(row.text).toBeNull()
-    // Il contenuto non compare in NESSUNA colonna della riga, meta compresa.
-    const serialized = JSON.stringify(res.rows[0])
-    expect(serialized).not.toContain('segretissimo')
-    expect(serialized).not.toContain('altro-segreto')
+    expect(row.text).toBe('vorrei poter rispondere alle voci')
     const meta = JSON.parse(String(row.meta))
-    expect(meta).toMatchObject({ len: 12, campagna: 'ok' })
+    expect(meta).toMatchObject({ len: 33, campagna: 'ok' })
+    // Il testo vive solo nella colonna text: meta.text viene scartato per non duplicarlo.
     expect(meta).not.toHaveProperty('text')
   })
 
@@ -146,7 +155,7 @@ describe('insertAttributedEvents', () => {
     await insertAttributedEvents(client, { sessionId: 's1', userId: 'u1' }, [
       { type: 'pageview', path: '/b/rosso' },
       { type: 'click', path: '/b/blu/pagina', selector: 'button' },
-      { type: 'input', path: '/b/blu/pagina', selector: 'input', len: 8 },
+      { type: 'input', path: '/b/blu/pagina', selector: 'input', text: 'otto car', len: 8 },
       { type: 'heartbeat', path: '/fuori' },
       { type: 'error', path: '/b/inesistente', text: 'boom' },
     ])
@@ -161,7 +170,8 @@ describe('insertAttributedEvents', () => {
     expect(Number(byType.click.generation)).toBe(4)
     const input = result.rows.find((row) => row.type === 'input')
     expect(input?.branch_id).toBe('blu')
-    const inputRow = await client.execute("SELECT meta FROM events WHERE type = 'input'")
+    const inputRow = await client.execute("SELECT text, meta FROM events WHERE type = 'input'")
+    expect(inputRow.rows[0].text).toBe('otto car')
     expect(JSON.parse(String(inputRow.rows[0].meta)).len).toBe(8)
     expect(byType.heartbeat.branch_id).toBeNull()
     expect(byType.error.branch_id).toBeNull()

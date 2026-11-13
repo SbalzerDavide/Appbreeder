@@ -43,7 +43,7 @@ export default async function RegisterPage({
         </label>
         <label style={{ display: 'flex', gap: 8 }}>
           <input name="consent" type="checkbox" required />
-          <span>Acconsento: i miei click e le mie sessioni alimentano un esperimento di evoluzione automatica dell&apos;app.</span>
+          <span>Acconsento: tutto ciò che faccio nell&apos;app viene registrato, compreso il testo che digito (anche se non lo invio), e alimenta un esperimento di evoluzione automatica dell&apos;app. Solo il codice segreto di accesso non viene mai registrato.</span>
         </label>
         <button type="submit">Entra</button>
       </form>

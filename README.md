@@ -2,7 +2,8 @@
 
 Un esperimento di evoluzione automatica di un'app: un gruppo ristretto di persone
 (invitate con un codice) usa piccole app ("rami") che vengono rigenerate ogni notte
-da un agente; la telemetria d'uso — anonima e senza mai memorizzare testo digitato —
+da un agente; la telemetria d'uso — che registra tutto, compreso il testo digitato (escluso il PIN),
+con consenso esplicito alla registrazione —
 alimenta la selezione delle generazioni successive. Questo repository contiene il
 kernel: registrazione/login con nickname+PIN, gestione rami e generazioni su
 Turso/libSQL, lobby di scelta, ingestione telemetria e registro admin della lineage.

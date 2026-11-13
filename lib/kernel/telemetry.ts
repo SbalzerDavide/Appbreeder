@@ -31,6 +31,8 @@ export type EventContext = {
 export type SessionEventContext = Pick<EventContext, 'sessionId' | 'userId'>
 
 const MAX_TEXT = 120
+// Testo digitato: tetto più alto, i rami ammettono voci lunghe (il muro arriva a 560).
+const MAX_INPUT_TEXT = 2000
 // Limite superiore per meta.len: valori oltre questa soglia sono assurdi e vengono bloccati qui.
 const MAX_LEN = 10_000
 // Meta serializzato oltre questa soglia viene scartato (tenendo solo len per gli input).
@@ -70,19 +72,19 @@ export function validateEvent(input: unknown): RawEvent | null {
   if (seq !== undefined && seq >= 0 && seq <= MAX_SEQ) ev.seq = seq
 
   let meta = (typeof o.meta === 'object' && o.meta !== null) ? { ...(o.meta as Record<string, unknown>) } : {}
-  // PRIVACY (difesa in profondità): un eventuale `text` dentro meta viene sempre scartato.
+  // Il testo vive solo nella colonna text: un eventuale duplicato in meta viene scartato.
   delete meta.text
 
   if (type === 'input') {
-    // PRIVACY: mai memorizzare il contenuto digitato dall'utente. Il client invia solo la
-    // lunghezza numerica pre-calcolata; un eventuale `text` in arrivo non viene mai letto.
-    const len = asNumber(o.len)
+    // Testo digitato (valore del campo al momento dell'evento) + lunghezza reale del valore.
+    const text = asString(o.text, MAX_INPUT_TEXT)
+    const len = asNumber(o.len) ?? (typeof o.text === 'string' ? o.text.length : undefined)
     const normalizedLen = len === undefined ? 0 : Math.min(Math.max(0, len), MAX_LEN)
     ev.len = normalizedLen
     meta.len = normalizedLen
-    ev.text = null
+    ev.text = text ? text : null
   } else {
-    // Testo derivato dagli elementi UI (es. etichette dei bottoni), non contenuto digitato.
+    // Testo dell'elemento cliccato, messaggio d'errore, profondità di scroll.
     const text = asString(o.text, MAX_TEXT)
     if (text) ev.text = text
   }

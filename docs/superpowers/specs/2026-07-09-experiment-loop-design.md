@@ -94,6 +94,12 @@ docs/superpowers/specs/ ← questo documento
    (heartbeat), visite di ritorno, errori JS. Ogni evento porta: utente, ramo, generazione.
    Non registra il contenuto digitato; ciò che l'utente invia all'app è dato del ramo.
    Funziona qualunque cosa l'agente scriva: l'app non deve collaborare.
+   > **Aggiornamento 2026-11-12:** la telemetria registra anche il **testo digitato** (valore
+   > del campo a ogni battitura, max 2000 caratteri, anche se non inviato) e il testo di
+   > qualunque elemento cliccato. Unica eccezione: i campi password (il PIN). L'esperimento
+   > è sociale e dichiarato: il consenso in registrazione lo dice esplicitamente. Il digest
+   > passa i testi all'agente come segnale di prima classe (temi, richieste, divergenze per
+   > il fork).
 3. **Lobby dei rami** — a inizio sessione l'utente sceglie il ramo: screenshot dell'ultima
    generazione + colore + numero generazione. Niente nomi o descrizioni; ordine randomizzato
    per utente (anti bias di posizione). Con un solo ramo vivo la lobby è saltata.
@@ -165,8 +171,8 @@ Contenuto minimo di `CONSTITUTION.md`:
 ## 7. Privacy (GDPR-lite ma serio)
 
 - Demografici come categorie/fasce, mai valori puntuali; nickname pseudonimo; niente email.
-- Consenso esplicito alla registrazione con testo chiaro: "i tuoi click e le tue sessioni
-  alimentano un esperimento di evoluzione automatica dell'app".
+- Consenso esplicito alla registrazione con testo chiaro (aggiornato il 2026-11-12): tutto ciò
+  che l'utente fa viene registrato, compreso il testo digitato anche se non inviato; il PIN mai.
 - Dati su Turso in regione UE; nessun tracker di terze parti.
 - Script di cancellazione utente su richiesta (kernel + eventi).
 
