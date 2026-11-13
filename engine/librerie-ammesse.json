@@ -1,0 +1,58 @@
+[
+  {
+    "nome": "Chart.js",
+    "uso": "Grafici (barre, linee, torte, radar) su canvas. Espone la globale Chart.",
+    "url": "https://cdn.jsdelivr.net/npm/chart.js@4.4.9/dist/chart.umd.js",
+    "tipo": "script",
+    "sri": "sha384-4W8gMhOYqk0FPg9sAMkb3g/P2fXtzbUyDUUgMlA1EEig8z/U/13EYUjErc1H382b"
+  },
+  {
+    "nome": "D3",
+    "uso": "Visualizzazioni di dati su SVG o canvas: scale, assi, forze, layout. Espone la globale d3.",
+    "url": "https://cdn.jsdelivr.net/npm/d3@7.9.0/dist/d3.min.js",
+    "tipo": "script",
+    "sri": "sha384-CjloA8y00+1SDAUkjs099PVfnY2KmDC2BZnws9kh8D/lX1s46w6EPhpXdqMfjK6i"
+  },
+  {
+    "nome": "three.js",
+    "uso": "Grafica 3D WebGL. Modulo ES: caricalo con <script type=\"module\" src integrity crossorigin> e poi importalo dallo stesso URL esatto in uno <script type=\"module\"> inline.",
+    "url": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.min.js",
+    "tipo": "module",
+    "sri": "sha384-IDC7sAMAIMB/TZ6dgKKPPAKZ2bXXXP8+FBMBC8cU319eBhKITx+PaalhfDkDNH28"
+  },
+  {
+    "nome": "p5.js",
+    "uso": "Disegno creativo e animazione su canvas (setup/draw). Espone la globale p5 e la modalità globale.",
+    "url": "https://cdn.jsdelivr.net/npm/p5@1.11.13/lib/p5.min.js",
+    "tipo": "script",
+    "sri": "sha384-+4pFSzqrHIcjFoiZQ8s1jUHqNylTGybto+iELDyMA+UQ0UhpTH0B92zF4Bg0mawP"
+  },
+  {
+    "nome": "matter.js",
+    "uso": "Fisica 2D di corpi rigidi (gravità, urti, vincoli). Espone la globale Matter.",
+    "url": "https://cdn.jsdelivr.net/npm/matter-js@0.19.0/build/matter.min.js",
+    "tipo": "script",
+    "sri": "sha384-OqQP3UcU7efkEYDRjGmQou2uEvzGFGRtwdYXTjnupeB9cWogSgQ4BOhyklFBYbBR"
+  },
+  {
+    "nome": "Tone.js",
+    "uso": "Audio e musica nel browser (sintetizzatori, sequenze, effetti). Espone la globale Tone; l'audio parte solo dopo un gesto dell'utente (Tone.start()).",
+    "url": "https://cdn.jsdelivr.net/npm/tone@14.9.17/build/Tone.js",
+    "tipo": "script",
+    "sri": "sha384-yRqCsPVM7qOD5eE8nkSeglBStE2HatcmQR23AtEma1Z5SoGJeSu1furZPm8YNTnv"
+  },
+  {
+    "nome": "GSAP",
+    "uso": "Animazioni di elementi DOM e SVG (tween, timeline). Espone la globale gsap.",
+    "url": "https://cdn.jsdelivr.net/npm/gsap@3.12.7/dist/gsap.min.js",
+    "tipo": "script",
+    "sri": "sha384-pEQB1h4Zmn9xhS6jotzltHSIQq6N0Oh3BXkCNOH5LKI81R2NRbb9efarAJYw9gTY"
+  },
+  {
+    "nome": "marked",
+    "uso": "Da Markdown a HTML. Espone la globale marked. Non ripulisce l'HTML: testo scritto dagli utenti va reso con textContent, oppure va tolto ogni tag HTML prima di passarlo a marked.",
+    "url": "https://cdn.jsdelivr.net/npm/marked@18.1.1/lib/marked.umd.js",
+    "tipo": "script",
+    "sri": "sha384-rATToyt6602Jnq8c7w8HZwmyOUgPL7mzxX01FBWoV48ns/EgkakGozpES+PnaYOI"
+  }
+]

@@ -1,0 +1,53 @@
+/*
+ * Font del kernel, serviti da 'self' (nessun CDN di font: vedi spec §6).
+ * Famiglie per i semi: 'Engine Sans', 'Engine Serif', 'Engine Mono' (pesi 400 e 700, sottoinsieme latin).
+ *
+ * Origine (pacchetti npm @fontsource, file woff2 copiati senza modifiche):
+ *   Inter          — SIL Open Font License 1.1 (OFL-1.1) — https://cdn.jsdelivr.net/npm/@fontsource/inter@5.3.0/files/inter-latin-{400,700}-normal.woff2
+ *   Literata       — SIL Open Font License 1.1 (OFL-1.1) — https://cdn.jsdelivr.net/npm/@fontsource/literata@5.3.0/files/literata-latin-{400,700}-normal.woff2
+ *   JetBrains Mono — SIL Open Font License 1.1 (OFL-1.1) — https://cdn.jsdelivr.net/npm/@fontsource/jetbrains-mono@5.3.0/files/jetbrains-mono-latin-{400,700}-normal.woff2
+ * Avvisi di copyright e testo completo della licenza: public/kernel/font/LICENZE.txt
+ */
+
+@font-face {
+  font-family: 'Engine Sans';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url('/kernel/font/inter-latin-400.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'Engine Sans';
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url('/kernel/font/inter-latin-700.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'Engine Serif';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url('/kernel/font/literata-latin-400.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'Engine Serif';
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url('/kernel/font/literata-latin-700.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'Engine Mono';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url('/kernel/font/jetbrains-mono-latin-400.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'Engine Mono';
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url('/kernel/font/jetbrains-mono-latin-700.woff2') format('woff2');
+}
