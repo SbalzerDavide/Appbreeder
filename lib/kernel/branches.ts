@@ -32,3 +32,15 @@ export async function getBranch(client: Client, id: string): Promise<BranchRow |
   if (res.rows.length === 0) return null
   return toBranch(res.rows[0] as Record<string, unknown>)
 }
+
+/** Inserisce un ramo alive (nato e corrente alla stessa generazione). */
+export async function creaRamo(
+  client: Client,
+  { id, parentId, generazione }: { id: string; parentId: string | null; generazione: number }
+): Promise<void> {
+  await client.execute({
+    sql: `INSERT INTO branches (id, status, parent_id, born_generation, current_generation, created_at)
+          VALUES (?, 'alive', ?, ?, ?, ?)`,
+    args: [id, parentId, generazione, generazione, Date.now()],
+  })
+}
