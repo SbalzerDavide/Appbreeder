@@ -118,4 +118,30 @@ describe('documenti', () => {
     expect(c?.mio).toBe(true)
     expect(await copiaDocumenti(client, 'zz', 'b')).toBe(0)
   })
+
+  it('incrementa non supera il limite di byte e non persiste', async () => {
+    const lim = { limiti: { maxByte: 40 } }
+    await incrementaCampo(client, { ...base, id: 'g', userId: 'u', campo: 'aaaa', delta: 1, ...lim })
+    expect(await codice(incrementaCampo(client, { ...base, id: 'g', userId: 'u', campo: 'b'.repeat(40), delta: 1, ...lim }))).toBe('troppo_grande')
+    expect((await leggiDocumento(client, { ...base, id: 'g', userId: 'u' }))?.dati).toEqual({ aaaa: 1 })
+    expect(await codice(incrementaCampo(client, { ...base, id: 'nuovo', userId: 'u', campo: 'c'.repeat(40), delta: 1, ...lim }))).toBe('troppo_grande')
+    expect(await leggiDocumento(client, { ...base, id: 'nuovo', userId: 'u' })).toBeNull()
+  })
+
+  it('creato_a strettamente crescente: paginazione con dopo vede ogni documento una volta', async () => {
+    const ids: string[] = []
+    for (let i = 0; i < 12; i++) ids.push((await creaDocumento(client, { ...base, userId: 'u', dati: { i } })).id)
+    ids.push((await incrementaCampo(client, { ...base, id: 'inc', userId: 'u', campo: 'n', delta: 1 })).id)
+    for (const ordine of ['creato_a', '-creato_a'] as const) {
+      const visti: string[] = []
+      let dopo: number | undefined
+      for (;;) {
+        const pag = await elencaDocumenti(client, { ...base, userId: 'u', limite: 1, ordine, dopo })
+        if (!pag.length) break
+        visti.push(pag[0].id)
+        dopo = pag[0].creato_a
+      }
+      expect([...visti].sort()).toEqual([...ids].sort())
+    }
+  })
 })

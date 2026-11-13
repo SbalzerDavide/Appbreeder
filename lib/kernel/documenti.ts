@@ -66,6 +66,10 @@ async function inDocumento(r: Riga, mioAutore: string): Promise<Documento> {
   }
 }
 
+// creato_a strettamente crescente per (ramo, collezione): serve al cursore `dopo`.
+// Argomenti: Date.now(), ramo, collezione.
+const CREATO_A = `max(?, coalesce((SELECT MAX(creato_a) FROM documenti WHERE ramo = ? AND collezione = ?), 0) + 1)`
+
 const COLONNE = 'id, dati, autore_utente, creato_a, modificato_da_utente, modificato_a'
 
 async function leggiRiga(db: Client, k: Chiave): Promise<Riga | null> {
@@ -92,11 +96,10 @@ export async function creaDocumento(db: Client, p: {
   valida(RE_ID, id, 'id')
   const json = serializza(p.dati, p.limiti)
   await assicuraSpazio(db, p.ramo, p.collezione, p.limiti)
-  const ora = Date.now()
   try {
     await db.execute({
-      sql: `INSERT INTO documenti (ramo, collezione, id, dati, autore_utente, creato_a) VALUES (?, ?, ?, ?, ?, ?)`,
-      args: [p.ramo, p.collezione, id, json, p.userId, ora],
+      sql: `INSERT INTO documenti (ramo, collezione, id, dati, autore_utente, creato_a) VALUES (?, ?, ?, ?, ?, ${CREATO_A})`,
+      args: [p.ramo, p.collezione, id, json, p.userId, Date.now(), p.ramo, p.collezione],
     })
   } catch (e) {
     if (/UNIQUE|PRIMARY KEY|constraint/i.test(String((e as Error).message))) throw new ErroreDocumenti('esiste')
@@ -142,15 +145,22 @@ export async function incrementaCampo(db: Client, p: {
   }
   if (!(await leggiRiga(db, p))) await assicuraSpazio(db, p.ramo, p.collezione, p.limiti)
   const ora = Date.now()
-  await db.execute({
+  const iniziale = serializza({ [p.campo]: p.delta }, p.limiti)
+  const nuovo = `json_set(dati, '$.' || ?, coalesce(json_extract(dati, '$.' || ?), 0) + ?)`
+  // Un solo statement: il DO UPDATE si applica solo se il risultato resta nel limite.
+  const r = await db.execute({
     sql: `INSERT INTO documenti (ramo, collezione, id, dati, autore_utente, creato_a)
-          VALUES (?, ?, ?, ?, ?, ?)
+          VALUES (?, ?, ?, ?, ?, ${CREATO_A})
           ON CONFLICT(ramo, collezione, id) DO UPDATE SET
-            dati = json_set(dati, '$.' || ?, coalesce(json_extract(dati, '$.' || ?), 0) + ?),
-            modificato_da_utente = ?, modificato_a = ?`,
-    args: [p.ramo, p.collezione, p.id, JSON.stringify({ [p.campo]: p.delta }), p.userId, ora,
-      p.campo, p.campo, p.delta, p.userId, ora],
+            dati = ${nuovo},
+            modificato_da_utente = ?, modificato_a = ?
+          WHERE length(CAST(${nuovo} AS BLOB)) <= ?`,
+    args: [p.ramo, p.collezione, p.id, iniziale, p.userId,
+      ora, p.ramo, p.collezione,
+      p.campo, p.campo, p.delta, p.userId, ora,
+      p.campo, p.campo, p.delta, p.limiti?.maxByte ?? MAX_BYTE],
   })
+  if (r.rowsAffected === 0) throw new ErroreDocumenti('troppo_grande')
   return (await leggiDocumento(db, p))!
 }
 
