@@ -491,3 +491,39 @@ describe('validaSeme — tab e a capo dentro lo schema', () => {
     expect(e.some((m) => m.includes('non è ammess'))).toBe(true)
   })
 })
+
+describe('validaSeme — fix round 2', () => {
+  const NON_CARICATO = 'è importato senza essere stato prima caricato'
+
+  it.each(['svg', 'math'])('blocco di dichiarazione dentro <%s> con uscita da <p> → errore, e l\'import non è nascosto', (contenitore) => {
+    const grezza = `<${contenitore}><script type="application/json" id="seme">{"nome":"<p><script type=module>import '${URL_M}';//","descrizione":"d","leve":[],"librerie":[]}</script></${contenitore}>\n`
+    const r = validaSeme(seme({ grezza }), LIBRERIE)
+    expect(r.errori.some((e) => e.includes('primo livello'))).toBe(true)
+    expect(r.errori.some((e) => e.includes(NON_CARICATO))).toBe(true)
+    expect(r.dichiarazione).toBeNull()
+  })
+
+  it.each([
+    ['set to=\\\\host senza virgolette', '<svg><a><set attributeName="href" to=\\\\evil.example/x /></a></svg>'],
+    ['set to=/\\host senza virgolette', '<svg><a><set attributeName="href" to=/\\evil.example/x /></a></svg>'],
+    ['set to="\\\\host" tra virgolette', '<svg><a><set attributeName="href" to="\\\\evil.example/x"/></a></svg>'],
+    ['set to=&#47;&#47; senza virgolette', '<svg><a><set attributeName="href" to=&#47;&#47;evil.example/x /></a></svg>'],
+    ['attributionsrc=&#47;&#47;', '<img src="data:," alt="" attributionsrc=&#47;&#47;evil.example/x>'],
+    ['innerHTML con \\x2f\\x2f in un attributo', `<script>document.body.innerHTML = '<svg><a><set attributeName=href to=\\x2f\\x2fevil.example/x /></a></svg>'</script>`],
+    ['stringa JavaScript con \\/\\/', `<script>location.href = '\\/\\/evil.example/x'</script>`],
+  ])('%s → errore', (_nome, frammento) => {
+    const e = errori(seme({ corpo: CORPO + frammento }))
+    expect(e.some((m) => m.includes('indirizzo senza schema') && m.includes('evil.example'))).toBe(true)
+  })
+
+  it.each([
+    ['RegExp con /\\\\d+/', `<script>const r = new RegExp('/\\\\d+/')</script>`],
+    ['RegExp con /\\\\w+', `<script>const r = s.match(new RegExp('/\\\\w+'))</script>`],
+    ['stringa /\\\\S+', `<script>const r = '/\\\\S+'</script>`],
+    ['commento che finisce con http: e riga di commento dopo', `<script>// protocolli: http:\n// altro\n</script>`],
+    ['chiave https: seguita da a capo e tab', `<script>const o = {\n\thttps:\n\t\tthis.a\n}</script>`],
+    ['attributo che inizia con // e uno spazio', '<div data-nota="// da fare"></div>'],
+  ])('%s → ok', (_nome, frammento) => {
+    expect(errori(seme({ corpo: CORPO + frammento }))).toEqual([])
+  })
+})

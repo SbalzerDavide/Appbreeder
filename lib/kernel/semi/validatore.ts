@@ -342,14 +342,21 @@ const RE_ASSOLUTO = /(?<![a-z0-9+.-])[a-z][a-z0-9+.-]*:\/\/[^\s"'`<>()\\]*/gi
 // Schemi speciali scritti in forme che il browser normalizza comunque in un indirizzo esterno:
 // un solo slash, backslash, tre slash, nessuno slash seguito da un dominio.
 const RE_SPECIALE_MALFORMATO = /(?<![a-z0-9+.-])(?:https?|wss?|ftp):(?!(?:\\?\/){2}[^/\\])(?=[/\\]|[a-z0-9-]+\.[a-z0-9])[^\s"'`<>()]{0,80}/gi
-// Gli schemi speciali scritti per esteso, cercati anche sul testo senza tab e a capo, che il
-// browser toglie da un URL (`https:<tab>//host` è `https://host`).
-const RE_ASSOLUTO_SPECIALE = /(?<![a-z0-9+.-])(?:https?|wss?|ftp):\/\/[^\s"'`<>()\\]*/gi
-// Sul testo grezzo: `//host` dopo virgolette, parentesi o `=` (attributi senza virgolette, CSS url()).
-// Le varianti con backslash (`/\host`, `\\host`) solo dopo virgolette e sul testo normalizzato, dove
-// `\\` è già un backslash solo: così /\s+/ o '\\n' non sono scambiati per indirizzi.
+// Sul testo senza tab e a capo, che il browser toglie da un URL (`https:<tab>//host` è
+// `https://host`): gli schemi speciali per esteso con l'host subito dopo `//` (così `http:` a fine
+// riga seguito da una riga `// commento` non è un indirizzo) e la forma irregolare solo con slash
+// (la forma `https:dominio.tld` scambierebbe per indirizzi chiavi d'oggetto seguite da a capo).
+const RE_ASSOLUTO_SPECIALE_UNITO = /(?<![a-z0-9+.-])(?:https?|wss?|ftp):\/\/[^\s"'`<>()\\/][^\s"'`<>()\\]*/gi
+const RE_SPECIALE_MALFORMATO_SLASH = /(?<![a-z0-9+.-])(?:https?|wss?|ftp):(?!(?:\\?\/){2}[^/\\])(?=[/\\])[^\s"'`<>()]{0,80}/gi
+// `//host` dopo virgolette, parentesi o `=` (attributi senza virgolette, CSS url()): sul testo grezzo
+// e su `senzaJs` (entità ed escape JavaScript risolti: `'\/\/host'`, `'\x2f\x2fhost'`).
 const RE_SENZA_SCHEMA = /(?:["'`(]\s*|=\s*)(\/\/[a-z0-9[%][^\s"'`<>()]{0,80})/gi
-const RE_SENZA_SCHEMA_BACKSLASH = /["'`]\s*([/\\]{2}[a-z0-9[%][^\s"'`<>()]{0,80})/gi
+// Varianti con backslash (`/\host`, `\\host`): solo dopo virgolette, solo su `senzaJs` (dove `\\` è
+// già un backslash solo) e solo se segue un nome con un punto, un IPv6 o un %: così /\s+/, '\\n',
+// '/\\d+/' o '/\\w+' non sono scambiati per indirizzi.
+const RE_SENZA_SCHEMA_BACKSLASH = /["'`]\s*([/\\]{2}(?:\[|%|[a-z0-9-]+\.[a-z0-9])[^\s"'`<>()]{0,80})/gi
+// Valore di un attributo qualunque (già senza entità, tab e a capo) che inizia con un host.
+const ATTRIBUTO_SENZA_SCHEMA = /^[/\\]{2}[a-z0-9[%]/i
 const RE_URL_CSS = /(?<![\w$.])(?<!new\s{1,20})(?<!function\s{1,20})url\(\s*(?:"([^"]*)"|'([^']*)'|([^()'"\s]*))\s*\)/gi
 const RE_IMPORT_CSS = /@import\s+(?:url\(\s*)?(?:"([^"]*)"|'([^']*)'|([^\s;)'"]+))/gi
 const RE_IMPORT_STATICO = /(?<![\w$."'])(?:import|export)\b(?:\s*[^'"();]{0,500}?\bfrom)?\s*(["'])([^"'\n]{0,2000})\1/g
@@ -485,7 +492,7 @@ export function validaSeme(html: string, librerie: Libreria[]): EsitoValidazione
     if (assolutoAmmesso(u) || urlSegnalati.has(u)) continue
     errori.aggiungi(`assoluto:${u}`, riga(m.index!), testoAssoluto(u))
   }
-  const assolutiDecodificati = [...normalizzato.matchAll(RE_ASSOLUTO), ...senzaTabEACapo.matchAll(RE_ASSOLUTO_SPECIALE)]
+  const assolutiDecodificati = [...normalizzato.matchAll(RE_ASSOLUTO), ...senzaTabEACapo.matchAll(RE_ASSOLUTO_SPECIALE_UNITO)]
   for (const m of assolutiDecodificati) {
     const u = m[0]
     if (assolutoAmmesso(u) || urlSegnalati.has(u)) continue
@@ -493,12 +500,25 @@ export function validaSeme(html: string, librerie: Libreria[]): EsitoValidazione
   }
   const testoMalformato = (u: string) => `«${abbrevia(u)}» è un indirizzo esterno scritto in forma irregolare (slash mancanti, in più o rovesciati), che il browser accetta comunque: non è ammesso. Togli l'indirizzo e includi il contenuto nel file.`
   for (const m of html.matchAll(RE_SPECIALE_MALFORMATO)) errori.aggiungi(`malformato:${m[0]}`, riga(m.index!), testoMalformato(m[0]))
-  for (const testo of [normalizzato, senzaTabEACapo]) {
-    for (const m of testo.matchAll(RE_SPECIALE_MALFORMATO)) errori.aggiungi(`malformato:${m[0]}`, undefined, testoMalformato(m[0]))
-  }
+  for (const m of normalizzato.matchAll(RE_SPECIALE_MALFORMATO)) errori.aggiungi(`malformato:${m[0]}`, undefined, testoMalformato(m[0]))
+  for (const m of senzaTabEACapo.matchAll(RE_SPECIALE_MALFORMATO_SLASH)) errori.aggiungi(`malformato:${m[0]}`, undefined, testoMalformato(m[0]))
   const testoSenzaSchema = (u: string) => `«${abbrevia(u)}» è un indirizzo senza schema (inizia con //), cioè un host esterno: non è ammesso. Includi il contenuto nel file; per collegamenti interni alla pagina usa #ancora.`
   for (const m of html.matchAll(RE_SENZA_SCHEMA)) errori.aggiungi(`senza-schema:${m[1]}`, riga(m.index!), testoSenzaSchema(m[1]))
+  for (const m of senzaJs.matchAll(RE_SENZA_SCHEMA)) errori.aggiungi(`senza-schema:${m[1]}`, undefined, testoSenzaSchema(m[1]))
   for (const m of senzaJs.matchAll(RE_SENZA_SCHEMA_BACKSLASH)) errori.aggiungi(`senza-schema:${m[1]}`, undefined, testoSenzaSchema(m[1]))
+  // Ogni attributo di ogni tag, non solo quelli noti come URL (per esempio <set to> in SVG o
+  // attributionsrc), nel file e nei frammenti HTML scritti in stringhe JavaScript con escape.
+  // Gli attributi HTML non hanno escape con backslash: `\\host` in un attributo è proprio `\\host`.
+  const controllaAttributi = (daControllare: Tag[], conRiga: boolean) => {
+    for (const t of daControllare) {
+      for (const valore of t.attributi.values()) {
+        const v = pulisciUrl(valore)
+        if (ATTRIBUTO_SENZA_SCHEMA.test(v)) errori.aggiungi(`senza-schema:${v}`, conRiga ? riga(t.inizio) : undefined, testoSenzaSchema(v))
+      }
+    }
+  }
+  controllaAttributi(tag, true)
+  if (senzaJs !== html) controllaAttributi(estraiTag(senzaJs), false)
 
   // --- Regola 3d: src/href relativi, schemi non ammessi, tag che incorporano o reindirizzano
   const ammessiRelativi = `i soli riferimenti ammessi in src/href sono ${RISORSE_KERNEL.join(', ')} (i font del kernel), #ancora, data: e blob:, oltre agli URL esatti delle librerie`
@@ -600,6 +620,12 @@ function leggiDichiarazione(
     return { dichiarazione: null, intervallo: null }
   }
   const b = blocchi[0]
+  if (!b.fidato) {
+    // Dentro svg/math lo <script> non è testo grezzo e un <p> riporta all'HTML: il "contenuto" del
+    // blocco potrebbe essere codice eseguito. Nessuna sua parte va esclusa dagli altri controlli.
+    errori.push(`Riga ${riga(b.inizio)}: il blocco id="seme" deve essere uno <script type="application/json"> di primo livello, in testa al file: non dentro <svg>, <math> o <template>, e non dopo uno script che contiene "<!--" o markup malformato. Spostalo all'inizio del <head>.`)
+    return { dichiarazione: null, intervallo: null }
+  }
   const fine = b.fineContenuto // dove lo chiude il browser: `</script` seguito da spazio, `/` o `>`
   const intervallo: [number, number] = [b.inizio, fine]
   const tipo = (b.attributi.get('type') ?? '').trim().toLowerCase()
