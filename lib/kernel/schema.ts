@@ -71,6 +71,19 @@ CREATE TABLE IF NOT EXISTS events (
   created_at INTEGER NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS documenti (
+  ramo TEXT NOT NULL,
+  collezione TEXT NOT NULL,
+  id TEXT NOT NULL,
+  dati TEXT NOT NULL,
+  autore_utente TEXT NOT NULL,
+  creato_a INTEGER NOT NULL,
+  modificato_da_utente TEXT,
+  modificato_a INTEGER,
+  PRIMARY KEY (ramo, collezione, id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_documenti_ramo_coll ON documenti(ramo, collezione, creato_a);
 CREATE INDEX IF NOT EXISTS idx_events_branch_day ON events(branch_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
 CREATE INDEX IF NOT EXISTS idx_login_attempts_updated ON login_attempts(updated_at);
