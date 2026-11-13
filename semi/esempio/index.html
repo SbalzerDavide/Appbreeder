@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="it">
+<head>
+<script type="application/json" id="seme">
+{
+  "nome": "Bacheca",
+  "descrizione": "Una bacheca condivisa: chi passa lascia una frase che tutti vedono, e un pulsante conta i saluti di tutti.",
+  "leve": [
+    { "nome": "FRASI_VISIBILI", "valore": 30, "significato": "Quante frasi recenti mostra la bacheca, dalla più nuova." },
+    { "nome": "LUNGHEZZA_MASSIMA", "valore": 140, "significato": "Numero massimo di caratteri di una frase." },
+    { "nome": "INVITO", "valore": "Lascia una frase per chi passa", "significato": "Testo di esempio mostrato nel campo vuoto." }
+  ],
+  "librerie": []
+}
+</script>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bacheca</title>
+<link rel="stylesheet" href="/kernel/font.css">
+<style>
+  :root { --carta: #f6f1e7; --inchiostro: #2b2a27; --accento: #b5532a; --tenue: #8a8478; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--carta); color: var(--inchiostro); font-family: 'Engine Serif', Georgia, serif; }
+  main { max-width: 640px; margin: 0 auto; padding: 32px 16px 64px; }
+  h1 { font-family: 'Engine Sans', system-ui, sans-serif; font-size: 1.6rem; margin: 0 0 20px; }
+  form { display: flex; gap: 8px; margin-bottom: 20px; }
+  input { flex: 1; min-width: 0; font: inherit; font-size: 1.1rem; padding: 14px 12px; border: 2px solid var(--inchiostro); border-radius: 6px; background: #fff; }
+  button { font-family: 'Engine Sans', system-ui, sans-serif; font-size: 1rem; font-weight: 700; padding: 14px 18px; border: 2px solid var(--inchiostro); border-radius: 6px; background: var(--inchiostro); color: var(--carta); cursor: pointer; }
+  button:disabled { opacity: 0.5; cursor: wait; }
+  #saluti { width: 100%; margin-bottom: 24px; background: var(--accento); border-color: var(--accento); font-size: 1.2rem; padding: 18px; }
+  ul { list-style: none; margin: 0; padding: 0; }
+  li { padding: 12px 0; border-bottom: 1px solid #d8d0c0; font-size: 1.1rem; overflow-wrap: anywhere; }
+  li.mia { color: var(--accento); }
+  #stato { color: var(--tenue); font-family: 'Engine Sans', system-ui, sans-serif; min-height: 1.4em; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Bacheca</h1>
+  <button type="button" id="saluti" data-testid="esempio-contatore">Saluta · <span id="numero">0</span></button>
+  <form id="modulo">
+    <input id="campo" data-testid="esempio-campo" autocomplete="off" aria-label="La tua frase">
+    <button type="submit" id="invia" data-testid="esempio-invia">Lascia</button>
+  </form>
+  <p id="stato" aria-live="polite"></p>
+  <ul id="lista" data-testid="esempio-lista"></ul>
+</main>
+<script>
+(function () {
+  'use strict'
+
+  // Le leve stanno nel blocco di dichiarazione: l'agente notturno le muove lì.
+  var leve = {}
+  JSON.parse(document.getElementById('seme').textContent).leve.forEach(function (l) { leve[l.nome] = l.valore })
+
+  var campo = document.getElementById('campo')
+  var invia = document.getElementById('invia')
+  var lista = document.getElementById('lista')
+  var numero = document.getElementById('numero')
+  var saluti = document.getElementById('saluti')
+  var stato = document.getElementById('stato')
+
+  campo.placeholder = leve.INVITO
+  campo.maxLength = leve.LUNGHEZZA_MASSIMA
+
+  function dici(testo) { stato.textContent = testo }
+
+  // Il testo scritto da altre persone si mostra solo con textContent, mai come HTML.
+  function mostraFrasi(documenti) {
+    lista.replaceChildren()
+    documenti.forEach(function (d) {
+      var li = document.createElement('li')
+      li.textContent = String(d.dati.testo || '')
+      if (d.mio) li.className = 'mia'
+      lista.appendChild(li)
+    })
+    if (documenti.length === 0) dici('Ancora nessuna frase: lascia la prima.')
+  }
+
+  function caricaFrasi() {
+    return ramo.elenca('frasi', { ordine: '-creato_a', limite: leve.FRASI_VISIBILI }).then(mostraFrasi)
+  }
+
+  function caricaSaluti() {
+    return ramo.leggi('contatori', 'saluti').then(function (d) {
+      numero.textContent = String(d ? d.dati.valore || 0 : 0)
+    })
+  }
+
+  document.getElementById('modulo').addEventListener('submit', function (ev) {
+    ev.preventDefault()
+    var testo = campo.value.trim().slice(0, leve.LUNGHEZZA_MASSIMA)
+    if (!testo) { campo.focus(); return }
+    invia.disabled = true
+    ramo.crea('frasi', { testo: testo })
+      .then(function () { campo.value = ''; dici(''); return caricaFrasi() })
+      .catch(function () { dici('Non è andata: riprova tra poco.') })
+      .then(function () { invia.disabled = false })
+  })
+
+  saluti.addEventListener('click', function () {
+    ramo.incrementa('contatori', 'saluti', 'valore', 1)
+      .then(function (d) { numero.textContent = String(d.dati.valore) })
+      .catch(function () { dici('Il saluto non è arrivato: riprova.') })
+  })
+
+  // Al ritorno sulla scheda si rilegge lo stato condiviso: ritmo a evento, non a orologio.
+  document.addEventListener('visibilitychange', function () {
+    if (!document.hidden) { caricaFrasi().catch(function () {}); caricaSaluti().catch(function () {}) }
+  })
+
+  Promise.all([caricaFrasi(), caricaSaluti()]).catch(function () { dici('La bacheca non risponde: ricarica la pagina.') })
+})()
+</script>
+</body>
+</html>

@@ -10,9 +10,7 @@ test-results
 *.tsbuildinfo
 .DS_Store
 
-# Generazioni usate come esempi di studio; non fanno parte dell'app.
-/lineage/
-
 # Stato locale degli strumenti di sviluppo.
 /.superpowers/
+/.ciclo/
 .sim-utenti/

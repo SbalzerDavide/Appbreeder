@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test'
+import { RAMO, registra } from './registra'
 
 test('senza invito si finisce sulla pagina invito', async ({ page }) => {
   await page.goto('/')
@@ -15,22 +16,15 @@ test('un cookie di sessione inventato non apre un ramo', async ({ context, page 
     domain: 'localhost',
     path: '/',
   }])
-  await page.goto('/b/rosso')
+  await page.goto(`/b/${RAMO}`)
   await expect(page).toHaveURL(/\/invito/)
 })
 
 test('registrazione con invito porta al seme (ramo unico)', async ({ page }) => {
-  await page.goto('/?invite=e2e-invito')
-  await expect(page).toHaveURL(/\/register/)
+  await registra(page, 'ada', { sesso: 'F', eta: '25-34', formazione: 'laurea triennale', professione: 'studente' })
 
-  await page.getByLabel('Nickname').fill('ada' + Date.now())
-  await page.getByLabel('PIN').fill('1234')
-  await page.getByLabel('Sesso').selectOption('F')
-  await page.getByLabel('Età').selectOption('25-34')
-  await page.getByLabel('Formazione').selectOption('laurea triennale')
-  await page.getByLabel('Professione').selectOption('studente')
-  await page.getByLabel(/acconsento/i).check()
-  await page.getByRole('button', { name: /entra/i }).click()
-
-  await expect(page).toHaveURL(/\/b\/rosso/)
+  await expect(page).toHaveURL(new RegExp(`/b/${RAMO}$`))
+  await expect(page.getByTestId('esempio-campo')).toBeVisible()
+  await expect(page.getByTestId('esempio-invia')).toBeVisible()
+  await expect(page.getByTestId('esempio-contatore')).toBeVisible()
 })

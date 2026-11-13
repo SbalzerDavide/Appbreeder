@@ -14,6 +14,9 @@ export default defineConfig({
     reuseExistingServer: false,
     env: {
       TURSO_KERNEL_URL: 'file:./.test-tmp/e2e-kernel.db',
+      // Stessi valori impostati in global-setup.ts, dove si pianta il seme di esempio.
+      RAMI_DIR: './.test-tmp/rami',
+      LINEAGE_DIR: './.test-tmp/lineage',
       INVITE_CODE: 'e2e-invito',
       SESSION_SECRET: 'e2e-session-secret-long-enough-for-tests',
       ADMIN_TOKEN: 'e2e-admin',
