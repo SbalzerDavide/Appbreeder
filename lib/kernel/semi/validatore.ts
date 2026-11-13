@@ -75,28 +75,32 @@ function decodificaEntita(t: string): string {
   })
 }
 
-/** Decodifica gli escape JavaScript che possono nascondere un indirizzo (`\/`, `\x2f`, `/`, `\u{2f}`). */
+const ESCAPE_JS_SEMPLICI: Record<string, string> = { '/': '/', '\\': '\\', t: '\t', n: '\n', r: '\r' }
+
+/**
+ * Decodifica gli escape JavaScript che possono nascondere un indirizzo: `\/`, `\x2f`, `/`,
+ * `\u{2f}`, `\t`, `\n`, `\r`. Una coppia `\\` diventa un solo backslash, come nella stringa.
+ */
 function decodificaEscapeJs(t: string): string {
-  return t.replace(/\\(?:x([0-9a-fA-F]{2})|u([0-9a-fA-F]{4})|u\{([0-9a-fA-F]{1,6})\}|(\/))/g, (_t, x, u, ub, slash) => {
-    if (slash) return '/'
+  return t.replace(/\\(?:x([0-9a-fA-F]{2})|u([0-9a-fA-F]{4})|u\{([0-9a-fA-F]{1,6})\}|([/\\tnr]))/g, (_t, x, u, ub, car) => {
+    if (car !== undefined) return ESCAPE_JS_SEMPLICI[car]
     return daCodice(parseInt(x ?? u ?? ub, 16))
   })
 }
 
-/** Decodifica gli escape CSS (`\3a `, `\2f`, `\:`). */
+/** Decodifica gli escape CSS (`\3a `, `\2f`, `\:`). Non tocca `\\`, già risolto come escape JavaScript. */
 function decodificaEscapeCss(t: string): string {
-  return t.replace(/\\(?:([0-9a-fA-F]{1,6})[ \t\n\r\f]?|([:/\\.]))/g, (_t, esa, car) => (car !== undefined ? car : daCodice(parseInt(esa, 16))))
+  return t.replace(/\\(?:([0-9a-fA-F]{1,6})[ \t\n\r\f]?|([:/.]))/g, (_t, esa, car) => (car !== undefined ? car : daCodice(parseInt(esa, 16))))
 }
 
-/** Testo con entità ed escape risolti, ripetuto finché cambia (al massimo tre giri). */
-function normalizza(t: string): string {
-  let corrente = t
-  for (let giro = 0; giro < 3; giro++) {
-    const nuovo = decodificaEscapeCss(decodificaEscapeJs(decodificaEntita(corrente)))
-    if (nuovo === corrente) break
-    corrente = nuovo
-  }
-  return corrente
+/**
+ * Testo con entità ed escape risolti, un passaggio per tipo: entità, escape JavaScript, di nuovo
+ * entità (per `\x26#58;` scritto in JavaScript e poi passato a innerHTML), escape CSS. Niente giri
+ * ripetuti: decodificare due volte lo stesso testo inventerebbe caratteri (`\\e` → `\e` → U+000E).
+ */
+function normalizza(t: string): { senzaJs: string; normalizzato: string } {
+  const senzaJs = decodificaEntita(decodificaEscapeJs(decodificaEntita(t)))
+  return { senzaJs, normalizzato: decodificaEscapeCss(senzaJs) }
 }
 
 function conta(testo: string, ago: string): number {
@@ -119,21 +123,113 @@ type Tag = { nome: string; attributi: Map<string, string>; inizio: number; fine:
 // Nomi e valori senza virgolette non contengono '<' e i valori senza virgolette non iniziano con una
 // virgoletta: così ogni attributo ha un solo modo di essere letto e la scansione da un '<' si ferma
 // al '<' successivo (niente backtracking esponenziale né quadratico su tag non chiusi).
-const RE_TAG = /<([a-zA-Z][a-zA-Z0-9:-]*)((?:[\s/]+[^\s"'<>/=]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'<>][^\s<>]*))?)*)[\s/]*>/g
-const RE_ATTRIBUTO = /([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'<>][^\s<>]*)))?/g
+// Solo gli spazi dell'HTML (tab, a capo, form feed, ritorno, spazio): `\s` di JavaScript include
+// anche U+00A0 e simili, che per il browser fanno parte del nome del tag o dell'attributo.
+const SP = '\\t\\n\\f\\r '
+const ATTRIBUTI_RE = `(?:[${SP}/]+[^${SP}"'<>/=]+(?:[${SP}]*=[${SP}]*(?:"[^"]*"|'[^']*'|[^${SP}"'<>][^${SP}<>]*))?)*`
+const RE_TAG = new RegExp(`<([a-zA-Z][a-zA-Z0-9:-]*)(${ATTRIBUTI_RE})[${SP}/]*>`, 'g')
+const RE_TAG_QUI = new RegExp(RE_TAG.source, 'y')
+const RE_FINE_TAG_QUI = new RegExp(`</[a-zA-Z][a-zA-Z0-9:-]*${ATTRIBUTI_RE}[${SP}/]*>`, 'y')
+const RE_ATTRIBUTO = new RegExp(`([^${SP}"'<>/=]+)(?:[${SP}]*=[${SP}]*(?:"([^"]*)"|'([^']*)'|([^${SP}"'<>][^${SP}<>]*)))?`, 'g')
 
-function estraiTag(html: string): Tag[] {
-  const tag: Tag[] = []
-  for (const m of html.matchAll(RE_TAG)) {
-    const attributi = new Map<string, string>()
-    for (const a of (m[2] ?? '').matchAll(RE_ATTRIBUTO)) {
-      const nome = a[1].toLowerCase()
-      if (attributi.has(nome)) continue // come il browser: vince il primo
-      attributi.set(nome, decodificaEntita(a[2] ?? a[3] ?? a[4] ?? ''))
-    }
-    tag.push({ nome: m[1].toLowerCase(), attributi, inizio: m.index!, fine: m.index! + m[0].length })
+/** Minuscole solo ASCII, come il tokenizer HTML. */
+function minuscolo(s: string): string {
+  return s.replace(/[A-Z]+/g, (m) => m.toLowerCase())
+}
+
+function creaTag(m: RegExpExecArray | RegExpMatchArray): Tag {
+  const attributi = new Map<string, string>()
+  for (const a of (m[2] ?? '').matchAll(RE_ATTRIBUTO)) {
+    const nome = minuscolo(a[1])
+    if (attributi.has(nome)) continue // come il browser: vince il primo
+    attributi.set(nome, decodificaEntita(a[2] ?? a[3] ?? a[4] ?? ''))
   }
-  return tag
+  return { nome: minuscolo(m[1]), attributi, inizio: m.index!, fine: m.index! + m[0].length }
+}
+
+/**
+ * Tutto ciò che ha la forma di un tag, ovunque: anche nei commenti, negli script e nelle stringhe
+ * (un template passato a innerHTML diventa DOM). Serve alle regole che cercano violazioni.
+ */
+function estraiTag(html: string): Tag[] {
+  return [...html.matchAll(RE_TAG)].map(creaTag)
+}
+
+type TagDom = Tag & { fidato: boolean; fineContenuto: number }
+
+const RE_FINE_COMMENTO = /--!?>/g
+
+// Elementi il cui contenuto è testo e non markup (con lo scripting attivo).
+const TESTO_GREZZO = new Set(['script', 'style', 'textarea', 'title', 'xmp', 'iframe', 'noembed', 'noframes', 'noscript'])
+// Dopo uno di questi il browser legge il resto (contenuto inerte o straniero) in modi che questo
+// tokenizer non riproduce: da lì in poi nessun tag conta come caricamento certo.
+const ZONA_AMBIGUA = new Set(['svg', 'math', 'template', 'plaintext'])
+
+/**
+ * I tag che il browser crea davvero come elementi. Tokenizer minimo: salta commenti (`<!-- … -->`,
+ * `--!>`), commenti fittizi (`<!…>`, `<?…>`), tag di chiusura (anche con attributi tra virgolette)
+ * e il contenuto degli elementi a testo grezzo, che finisce a `</nome` seguito da spazio, `/` o `>`.
+ *
+ * `fidato` è falso per i tag che seguono qualcosa che il tokenizer non sa leggere con certezza
+ * (svg, math, template, script che contiene `<!--`, tag malformati). Serve alla regola sui moduli ES,
+ * che ammette un import solo dopo un tag con integrity che il browser esegue di certo.
+ */
+function estraiTagDom(html: string): TagDom[] {
+  const out: TagDom[] = []
+  let fidato = true
+  let i = 0
+  while (i < html.length) {
+    const lt = html.indexOf('<', i)
+    if (lt === -1) break
+    const dopo = html[lt + 1] ?? ''
+    if (html.startsWith('<!--', lt)) {
+      if (html.startsWith('<!-->', lt)) { i = lt + 5; continue }
+      if (html.startsWith('<!--->', lt)) { i = lt + 6; continue }
+      RE_FINE_COMMENTO.lastIndex = lt + 4
+      const fine = RE_FINE_COMMENTO.exec(html) // la prima fra `-->` e `--!>`, in una sola scansione
+      if (!fine) break // il resto del file è un commento
+      i = fine.index + fine[0].length
+      continue
+    }
+    if (dopo === '/' && /[a-zA-Z]/.test(html[lt + 2] ?? '')) {
+      RE_FINE_TAG_QUI.lastIndex = lt
+      const m = RE_FINE_TAG_QUI.exec(html)
+      if (m) { i = lt + m[0].length; continue }
+      fidato = false
+      i = lt + 2
+      continue
+    }
+    if (dopo === '!' || dopo === '?' || dopo === '/') {
+      const gt = html.indexOf('>', lt + 1)
+      if (gt === -1) break
+      i = gt + 1
+      continue
+    }
+    RE_TAG_QUI.lastIndex = lt
+    const m = RE_TAG_QUI.exec(html)
+    if (!m) {
+      if (/[a-zA-Z]/.test(dopo)) fidato = false
+      i = lt + 1
+      continue
+    }
+    const t: TagDom = { ...creaTag(m), fidato, fineContenuto: lt + m[0].length }
+    out.push(t)
+    i = t.fine
+    if (ZONA_AMBIGUA.has(t.nome)) {
+      fidato = false
+      if (t.nome === 'plaintext') break
+    }
+    if (TESTO_GREZZO.has(t.nome)) {
+      const chiusura = new RegExp(`</${t.nome}[${SP}/>]`, 'gi')
+      chiusura.lastIndex = i
+      const c = chiusura.exec(html)
+      t.fineContenuto = c ? c.index : html.length
+      if (t.nome === 'script' && html.slice(i, t.fineContenuto).includes('<!--')) fidato = false
+      if (!c) break
+      i = c.index
+    }
+  }
+  return out
 }
 
 const ATTRIBUTI_URL = [
@@ -165,9 +261,13 @@ function candidatiSrcset(valore: string): string[] {
 
 type Classe = 'ok' | 'assoluto' | 'senza-schema' | 'schema' | 'relativo'
 
+/** Come il browser legge un URL: senza tab e a capo, senza spazi e caratteri di controllo di contorno. */
+function pulisciUrl(valore: string): string {
+  return valore.replace(/[\t\n\r]/g, '').replace(/^[\x00-\x20]+|[\x00-\x20]+$/g, '')
+}
+
 function classifica(valore: string): Classe {
-  // il browser ignora tab e a capo dentro un URL e gli spazi di contorno
-  const v = valore.replace(/[\t\n\r]/g, '').replace(/^[\u0000- ]+|[\u0000- ]+$/g, '')
+  const v = pulisciUrl(valore)
   if (v.startsWith('#')) return 'ok'
   if (/^(?:data|blob):/i.test(v)) return 'ok'
   if (RISORSE_KERNEL.includes(v)) return 'ok'
@@ -203,7 +303,7 @@ class Raccolta {
   messaggi(): string[] {
     return [...this.voci.values()].map((v) => {
       const righe = [...v.righe].sort((a, b) => a - b)
-      if (righe.length === 0) return `In forma codificata (entità HTML o escape): ${v.testo}`
+      if (righe.length === 0) return `In forma codificata o spezzata (entità HTML, escape, tab o a capo): ${v.testo}`
       const altre = righe.slice(1, 6)
       const anche = altre.length ? ` (anche ${altre.length === 1 ? 'alla riga' : 'alle righe'} ${altre.join(', ')}${righe.length > 6 ? ' e altre' : ''})` : ''
       return `Riga ${righe[0]}${anche}: ${v.testo}`
@@ -241,9 +341,16 @@ const VIETATI: { chiave: string; re: RegExp; testo: string }[] = [
 const RE_ASSOLUTO = /(?<![a-z0-9+.-])[a-z][a-z0-9+.-]*:\/\/[^\s"'`<>()\\]*/gi
 // Schemi speciali scritti in forme che il browser normalizza comunque in un indirizzo esterno:
 // un solo slash, backslash, tre slash, nessuno slash seguito da un dominio.
-const RE_SPECIALE_MALFORMATO = /(?<![a-z0-9+.-])(?:https?|wss?|ftp):(?!(?:\\?\/){2}[^/\\])(?=[/\\]|[a-z0-9-]+\.[a-z])[^\s"'`<>()]{0,80}/gi
-const RE_SENZA_SCHEMA = /(?:["'`(]\s*|=\s*)([/\\]{2}[a-z0-9[%][^\s"'`<>()]{0,80})/gi
-const RE_URL_CSS = /(?<![\w$.])(?<!new\s{1,20})url\(\s*(?:"([^"]*)"|'([^']*)'|([^()'"\s]*))\s*\)/gi
+const RE_SPECIALE_MALFORMATO = /(?<![a-z0-9+.-])(?:https?|wss?|ftp):(?!(?:\\?\/){2}[^/\\])(?=[/\\]|[a-z0-9-]+\.[a-z0-9])[^\s"'`<>()]{0,80}/gi
+// Gli schemi speciali scritti per esteso, cercati anche sul testo senza tab e a capo, che il
+// browser toglie da un URL (`https:<tab>//host` è `https://host`).
+const RE_ASSOLUTO_SPECIALE = /(?<![a-z0-9+.-])(?:https?|wss?|ftp):\/\/[^\s"'`<>()\\]*/gi
+// Sul testo grezzo: `//host` dopo virgolette, parentesi o `=` (attributi senza virgolette, CSS url()).
+// Le varianti con backslash (`/\host`, `\\host`) solo dopo virgolette e sul testo normalizzato, dove
+// `\\` è già un backslash solo: così /\s+/ o '\\n' non sono scambiati per indirizzi.
+const RE_SENZA_SCHEMA = /(?:["'`(]\s*|=\s*)(\/\/[a-z0-9[%][^\s"'`<>()]{0,80})/gi
+const RE_SENZA_SCHEMA_BACKSLASH = /["'`]\s*([/\\]{2}[a-z0-9[%][^\s"'`<>()]{0,80})/gi
+const RE_URL_CSS = /(?<![\w$.])(?<!new\s{1,20})(?<!function\s{1,20})url\(\s*(?:"([^"]*)"|'([^']*)'|([^()'"\s]*))\s*\)/gi
 const RE_IMPORT_CSS = /@import\s+(?:url\(\s*)?(?:"([^"]*)"|'([^']*)'|([^\s;)'"]+))/gi
 const RE_IMPORT_STATICO = /(?<![\w$."'])(?:import|export)\b(?:\s*[^'"();]{0,500}?\bfrom)?\s*(["'])([^"'\n]{0,2000})\1/g
 const RE_USO_RAMO = /\bramo\s*\.\s*(?:elenca|leggi|crea|aggiorna|incrementa)\b/
@@ -264,11 +371,16 @@ export function validaSeme(html: string, librerie: Libreria[]): EsitoValidazione
 
   const riga = creaRighe(html)
   const tag = estraiTag(html)
-  const normalizzato = normalizza(html)
+  const tagDom = estraiTagDom(html)
+  const tagDomFidati = new Set(tagDom.filter((t) => t.fidato).map((t) => t.inizio))
+  // senzaJs: entità ed escape JavaScript risolti (le stringhe come le vede il codice);
+  // normalizzato: in più gli escape CSS, che però storpiano i backslash rimasti (`\e` → U+000E).
+  const { senzaJs, normalizzato } = normalizza(html)
+  const senzaTabEACapo = normalizzato.replace(/[\t\n\r]/g, '')
   const libPerUrl = new Map(librerie.map((l) => [l.url, l]))
 
   // --- Regola 2: blocco di dichiarazione
-  const { dichiarazione, intervallo } = leggiDichiarazione(html, tag, riga, erroriLiberi, avvisi)
+  const { dichiarazione, intervallo } = leggiDichiarazione(html, tagDom, riga, erroriLiberi, avvisi)
   const dichiarate = new Set(dichiarazione?.librerie ?? [])
   const urlSegnalati = new Set<string>()
 
@@ -282,7 +394,10 @@ export function validaSeme(html: string, librerie: Libreria[]): EsitoValidazione
   }
 
   // --- Regola 3a: tag che caricano librerie
-  const caricataDa = new Map<string, number>() // url → indice del primo tag valido
+  // url → indice del primo tag valido che il browser esegue di certo (fuori da commenti, testo
+  // grezzo, template, svg/math): solo questo rende sicuro un import successivo dello stesso URL.
+  const caricataDa = new Map<string, number>()
+  const caricataComunque = new Set<string>() // tag valido ovunque: basta per non avvisare
   const tagConLibreria: Tag[] = []
   for (const t of tag) {
     for (const nomeAttr of ATTRIBUTI_URL) {
@@ -330,7 +445,8 @@ export function validaSeme(html: string, librerie: Libreria[]): EsitoValidazione
         valido = false
         errori.aggiungi(chiave + ':dichiarata', r, `il seme carica ${l.nome} (${l.url}) ma non la elenca in "librerie" nel blocco di dichiarazione: aggiungi l'URL esatto a quell'elenco.`)
       }
-      if (valido && !caricataDa.has(l.url)) caricataDa.set(l.url, t.inizio)
+      if (valido) caricataComunque.add(l.url)
+      if (valido && tagDomFidati.has(t.inizio) && !caricataDa.has(l.url)) caricataDa.set(l.url, t.inizio)
     }
   }
 
@@ -343,7 +459,7 @@ export function validaSeme(html: string, librerie: Libreria[]): EsitoValidazione
       const caricata = caricataDa.get(l.url)
       if (l.tipo === 'module') {
         if (caricata !== undefined && caricata < i) continue
-        errori.aggiungi(`lib-uso:${l.url}`, riga(i), `il modulo ${l.nome} è importato senza essere stato prima caricato con il suo tag con integrity: metti prima, nel documento, <script type="module" src="${l.url}" integrity="${l.sri}" crossorigin="anonymous"></script> e poi importa dallo stesso URL esatto.`)
+        errori.aggiungi(`lib-uso:${l.url}`, riga(i), `il modulo ${l.nome} è importato senza essere stato prima caricato con il suo tag con integrity: metti nel <head>, prima di qualunque commento, svg o template, <script type="module" src="${l.url}" integrity="${l.sri}" crossorigin="anonymous"></script> e poi importa dallo stesso URL esatto.`)
       } else {
         errori.aggiungi(`lib-uso:${l.url}`, riga(i), `l'URL della libreria ${l.nome} compare fuori dal suo tag (per esempio in JavaScript o in CSS): una libreria si carica una volta sola, con il tag che porta integrity e crossorigin, e poi si usa la sua globale. Togli questo riferimento.`)
       }
@@ -355,7 +471,7 @@ export function validaSeme(html: string, librerie: Libreria[]): EsitoValidazione
   if (dichiarazione) {
     for (const u of dichiarazione.librerie) {
       const l = libPerUrl.get(u)
-      if (l && !caricataDa.has(u) && !tagConLibreria.some((t) => [...t.attributi.values()].some((v) => pulisci(v) === u))) {
+      if (l && !caricataComunque.has(u) &&!tagConLibreria.some((t) => [...t.attributi.values()].some((v) => pulisci(v) === u))) {
         avvisi.push(`La libreria ${l.nome} è dichiarata nel blocco #seme ma nessun tag la carica: se serve, caricala con <${l.tipo === 'style' ? 'link rel="stylesheet" href' : 'script src'}="${u}" integrity="${l.sri}" crossorigin="anonymous">; altrimenti toglila da "librerie".`)
       }
     }
@@ -369,17 +485,20 @@ export function validaSeme(html: string, librerie: Libreria[]): EsitoValidazione
     if (assolutoAmmesso(u) || urlSegnalati.has(u)) continue
     errori.aggiungi(`assoluto:${u}`, riga(m.index!), testoAssoluto(u))
   }
-  for (const m of normalizzato.matchAll(RE_ASSOLUTO)) {
+  const assolutiDecodificati = [...normalizzato.matchAll(RE_ASSOLUTO), ...senzaTabEACapo.matchAll(RE_ASSOLUTO_SPECIALE)]
+  for (const m of assolutiDecodificati) {
     const u = m[0]
     if (assolutoAmmesso(u) || urlSegnalati.has(u)) continue
     errori.aggiungi(`assoluto:${u}`, undefined, testoAssoluto(u))
   }
   const testoMalformato = (u: string) => `«${abbrevia(u)}» è un indirizzo esterno scritto in forma irregolare (slash mancanti, in più o rovesciati), che il browser accetta comunque: non è ammesso. Togli l'indirizzo e includi il contenuto nel file.`
   for (const m of html.matchAll(RE_SPECIALE_MALFORMATO)) errori.aggiungi(`malformato:${m[0]}`, riga(m.index!), testoMalformato(m[0]))
-  for (const m of normalizzato.matchAll(RE_SPECIALE_MALFORMATO)) errori.aggiungi(`malformato:${m[0]}`, undefined, testoMalformato(m[0]))
+  for (const testo of [normalizzato, senzaTabEACapo]) {
+    for (const m of testo.matchAll(RE_SPECIALE_MALFORMATO)) errori.aggiungi(`malformato:${m[0]}`, undefined, testoMalformato(m[0]))
+  }
   const testoSenzaSchema = (u: string) => `«${abbrevia(u)}» è un indirizzo senza schema (inizia con //), cioè un host esterno: non è ammesso. Includi il contenuto nel file; per collegamenti interni alla pagina usa #ancora.`
   for (const m of html.matchAll(RE_SENZA_SCHEMA)) errori.aggiungi(`senza-schema:${m[1]}`, riga(m.index!), testoSenzaSchema(m[1]))
-  for (const m of normalizzato.matchAll(RE_SENZA_SCHEMA)) errori.aggiungi(`senza-schema:${m[1]}`, undefined, testoSenzaSchema(m[1]))
+  for (const m of senzaJs.matchAll(RE_SENZA_SCHEMA_BACKSLASH)) errori.aggiungi(`senza-schema:${m[1]}`, undefined, testoSenzaSchema(m[1]))
 
   // --- Regola 3d: src/href relativi, schemi non ammessi, tag che incorporano o reindirizzano
   const ammessiRelativi = `i soli riferimenti ammessi in src/href sono ${RISORSE_KERNEL.join(', ')} (i font del kernel), #ancora, data: e blob:, oltre agli URL esatti delle librerie`
@@ -403,7 +522,13 @@ export function validaSeme(html: string, librerie: Libreria[]): EsitoValidazione
       for (const v of valori) {
         if (v.includes('${')) continue // valore costruito a runtime in un template: lo giudicano CSP e le altre regole
         const c = classifica(v)
-        if (c === 'ok' || c === 'assoluto') continue // gli assoluti li giudicano le regole sulle librerie e 3c
+        if (c === 'ok') continue
+        if (c === 'assoluto') {
+          // le librerie le giudica la regola 3a; ogni altro assoluto, anche con tab o a capo, è vietato
+          const u = pulisciUrl(v)
+          if (!assolutoAmmesso(u) && !urlSegnalati.has(u)) errori.aggiungi(`assoluto:${u}`, r, testoAssoluto(u))
+          continue
+        }
         const mostra = abbrevia(v) || '(vuoto)'
         if (c === 'senza-schema') errori.aggiungi(`senza-schema:${pulisci(v)}`, r, testoSenzaSchema(pulisci(v)))
         else if (c === 'schema') errori.aggiungi(`schema:${t.nome}:${nomeAttr}:${v}`, r, `<${t.nome} ${nomeAttr}="${mostra}"> usa uno schema non ammesso: ${ammessiRelativi}. Per le azioni usa addEventListener invece di javascript:.`)
@@ -460,7 +585,7 @@ const ESEMPIO = '<script type="application/json" id="seme">{"nome": "…", "desc
 
 function leggiDichiarazione(
   html: string,
-  tag: Tag[],
+  tag: TagDom[],
   riga: (i: number) => number,
   errori: string[],
   avvisi: string[],
@@ -475,8 +600,7 @@ function leggiDichiarazione(
     return { dichiarazione: null, intervallo: null }
   }
   const b = blocchi[0]
-  const chiusura = html.slice(b.fine).search(/<\/script\s*>/i)
-  const fine = chiusura === -1 ? html.length : b.fine + chiusura
+  const fine = b.fineContenuto // dove lo chiude il browser: `</script` seguito da spazio, `/` o `>`
   const intervallo: [number, number] = [b.inizio, fine]
   const tipo = (b.attributi.get('type') ?? '').trim().toLowerCase()
   if (tipo !== 'application/json') {

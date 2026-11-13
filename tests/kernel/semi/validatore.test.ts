@@ -392,6 +392,10 @@ describe('validaSeme — robustezza', () => {
       'import '.repeat(28_000),
       'url('.repeat(49_000),
       '<img srcset="' + 'a,'.repeat(90_000) + '">',
+      '<!---->'.repeat(27_000),
+      '--><!--'.repeat(27_000),
+      '</a b="'.repeat(30_000),
+      '<script>'.repeat(23_000),
       '<a b="' + 'x'.repeat(190_000),
       'url(' + '('.repeat(190_000),
       'https://' + 'a'.repeat(190_000),
@@ -403,5 +407,87 @@ describe('validaSeme — robustezza', () => {
       validaSeme(seme({ corpo: c }), LIBRERIE)
       expect(Date.now() - t0).toBeLessThan(1500)
     }
+  })
+})
+
+describe('validaSeme — il modulo conta come caricato solo se il tag è davvero nel DOM', () => {
+  const TAG_M = `<script type="module" src="${URL_M}" integrity="${SRI_M}" crossorigin="anonymous"></script>`
+  const IMPORT_M = `<script type="module">import * as M from '${URL_M}'; console.log(M)</script>`
+  const NON_CARICATO = 'è importato senza essere stato prima caricato'
+
+  it.each([
+    ['tag dentro un commento HTML', `<!-- ${TAG_M} -->`],
+    ['tag dentro un commento chiuso da --!>', `<!-- x --!>`.replace('--!>', '') + `<!-- ${TAG_M} --!>`],
+    ['tag dentro <template>', `<template>${TAG_M}</template>`],
+    ['tag dentro <template> annidati con commento', `<template><!-- </template> -->${TAG_M}</template>`],
+    ['tag dentro <noscript>', `<noscript>${TAG_M}</noscript>`],
+    ['tag dentro <textarea>', `<textarea>${TAG_M}</textarea>`],
+    ['tag dentro una stringa JavaScript', `<script>const s = '${TAG_M.replace('</script>', '<\\/script>')}'</script>`],
+    ['tag dopo uno script con <!-- (stati escaped dello script)', `<script>/*<!--<script>*/</script>${TAG_M}<script>/*-->*/</script>`],
+    ['tag dentro <svg> (contenuto straniero)', `<svg><style><!-- </style>${TAG_M} --></style></svg>`],
+    ['tag dentro un attributo di un tag di chiusura', `</p a="${TAG_M.replace(/"/g, "'")}">`],
+    ['nome di tag seguito da spazio non HTML', TAG_M.replace('<script ', '<script\u00a0')],
+  ])('%s → errore', (_nome, frammento) => {
+    const html = seme({ dichiarazione: conLibrerie(URL_M), corpo: CORPO + frammento + IMPORT_M })
+    expect(errori(html).some((e) => e.includes(NON_CARICATO))).toBe(true)
+  })
+
+  it('blocco JSON chiuso dal browser a </script x>: il codice dopo non è nascosto nella dichiarazione', () => {
+    const grezza = `<script type="application/json" id="seme">{"nome":"</script x><script type=module>import '${URL_M}';//","descrizione":"d","leve":[],"librerie":[]}</script>\n`
+    const r = validaSeme(seme({ grezza }), LIBRERIE)
+    expect(r.errori.some((e) => e.includes('JSON valido'))).toBe(true)
+    expect(r.errori.some((e) => e.includes(NON_CARICATO))).toBe(true)
+    expect(r.dichiarazione).toBeNull()
+  })
+
+  it('tag nel <head> prima di svg, template e commenti nel corpo → ok', () => {
+    const html = seme({
+      dichiarazione: conLibrerie(URL_M),
+      testa: TAG_M,
+      corpo: CORPO + '<!-- nota --><svg xmlns="http://www.w3.org/2000/svg"></svg><template><p>x</p></template>' + IMPORT_M,
+    })
+    expect(errori(html)).toEqual([])
+  })
+})
+
+describe('validaSeme — niente falsi allarmi su JavaScript ordinario', () => {
+  it.each([
+    ['regex in replace', `<script>const t = s.replace(/\\s+/g, ' ')</script>`],
+    ['regex assegnata', `<script>const re = /\\d+/g</script>`],
+    ['new RegExp con \\\\s', `<script>const re = new RegExp('\\\\s+')</script>`],
+    ['split su \\\\n', `<script>const a = s.split('\\\\n')</script>`],
+    ['funzione chiamata url', `<script>function url(x) { return x }</script>`],
+    ['etichetta seguita da commento', `<script>ciclo:\n// commento\nfor (;;) break ciclo</script>`],
+  ])('%s → ok', (_nome, frammento) => {
+    expect(errori(seme({ corpo: CORPO + frammento }))).toEqual([])
+  })
+
+  it('/\\\\host in una stringa JavaScript resta un indirizzo senza schema', () => {
+    const e = errori(seme({ corpo: CORPO + `<script>location.href = '/\\\\evil.example/'</script>` }))
+    expect(e.some((m) => m.includes('indirizzo senza schema') && m.includes('evil.example'))).toBe(true)
+  })
+})
+
+describe('validaSeme — tab e a capo dentro lo schema', () => {
+  it.each([
+    ['tab dopo i due punti', '<a href="https:\t//evil.example/">x</a>'],
+    ['entità tab dopo i due punti', '<a href="https:&#9;//evil.example/">x</a>'],
+    ['tab prima dei due punti', '<a href="https\t://evil.example/">x</a>'],
+    ['a capo in un template literal', '<script>location.href = `https:\n//evil.example/`</script>'],
+    ['escape \\t in una stringa', `<script>location.href = 'https:\\t//evil.example/'</script>`],
+    ['attributo to di <set> in SVG', '<svg xmlns="http://www.w3.org/2000/svg"><a><set attributeName="href" to="https:\t//evil.example"/></a></svg>'],
+  ])('%s → errore', (_nome, frammento) => {
+    const e = errori(seme({ corpo: CORPO + frammento }))
+    expect(e.some((m) => m.includes('evil.example') && /non è ammess/.test(m))).toBe(true)
+  })
+
+  it('http: seguito da un indirizzo IP → errore', () => {
+    const e = errori(seme({ corpo: CORPO + `<script>location.href = 'http:1.2.3.4/x'</script>` }))
+    expect(e.some((m) => m.includes('1.2.3.4') && m.includes('forma irregolare'))).toBe(true)
+  })
+
+  it('URL di libreria seguito da tab e altro percorso in un href → errore', () => {
+    const e = errori(seme({ corpo: CORPO + `<a href="${URL_A}\t/../../evil/x.html">x</a>` }))
+    expect(e.some((m) => m.includes('non è ammess'))).toBe(true)
   })
 })
