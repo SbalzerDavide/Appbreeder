@@ -139,6 +139,10 @@ describe('insertAttributedEvents', () => {
     const { client, cleanup } = await makeTestDb(); teardown = cleanup
     await initSchema(client)
     await client.batch([
+      { sql: `INSERT INTO branches (id, status, parent_id, born_generation, current_generation, created_at)
+              VALUES ('rosso', 'alive', NULL, 0, 0, 1)`, args: [] },
+      { sql: `INSERT INTO generations (branch_id, number, model, created_at)
+              VALUES ('rosso', 0, 'seed', 1)`, args: [] },
       {
         sql: `INSERT INTO branches
               (id, status, parent_id, born_generation, current_generation, created_at)

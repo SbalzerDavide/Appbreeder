@@ -16,29 +16,4 @@ export function getDb(): Client {
 
 export async function initSchema(client: Client): Promise<void> {
   await client.executeMultiple(KERNEL_DDL)
-  await seedGenesis(client)
-}
-
-export async function seedGenesis(client: Client): Promise<void> {
-  const now = Date.now()
-  const existing = await client.execute({
-    sql: 'SELECT id FROM branches WHERE id = ?',
-    args: ['rosso'],
-  })
-  if (existing.rows.length > 0) return
-  await client.batch(
-    [
-      {
-        sql: `INSERT INTO branches (id, status, parent_id, born_generation, current_generation, created_at)
-              VALUES (?, 'alive', NULL, 0, 0, ?)`,
-        args: ['rosso', now],
-      },
-      {
-        sql: `INSERT INTO generations (branch_id, number, model, changelog, created_at)
-              VALUES (?, 0, 'seed', 'Seme iniziale: 3 elementi neutri.', ?)`,
-        args: ['rosso', now],
-      },
-    ],
-    'write'
-  )
 }

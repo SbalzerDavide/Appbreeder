@@ -15,7 +15,7 @@ Richiede Node ≥ 22.9 (necessario per il flag `--env-file-if-exists` usato da `
 ```bash
 npm install
 cp .env.example .env   # poi personalizza i valori
-npm run db:init        # crea lo schema e il ramo seme (legge .env)
+npm run db:init        # crea lo schema (legge .env)
 npm run dev
 ```
 
@@ -45,10 +45,3 @@ Vedi `.env.example`. Le principali:
 Dopo questo aggiornamento, esegui nuovamente `npm run db:init` per creare in modo
 idempotente la tabella del rate limit. I vecchi cookie non firmati non sono più
 validi: gli utenti dovranno effettuare nuovamente il login e riacquisire l'invito.
-
-### Convenzione per-ramo
-
-Ogni ramo ha un proprio DB dedicato tramite coppie di variabili
-`TURSO_BRANCH_<ID>_URL` / `TURSO_BRANCH_<ID>_TOKEN`, dove `<ID>` è l'id del ramo in
-maiuscolo (es. `TURSO_BRANCH_ROSSO_URL`). Se la variabile URL manca, l'accesso al DB
-del ramo fallisce con `BranchDbNotProvisionedError` (nessun fallback silenzioso).

@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach } from 'vitest'
-import { initSchema, seedGenesis } from '@/lib/kernel/db'
+import { initSchema } from '@/lib/kernel/db'
 import { makeTestDb } from './helpers/testdb'
 
 let teardown: (() => void) | null = null
@@ -18,18 +18,10 @@ describe('schema kernel', () => {
     )
   })
 
-  it('seedGenesis crea il ramo rosso e la generazione 0, idempotente', async () => {
+  it('initSchema non crea alcun ramo', async () => {
     const { client, cleanup } = await makeTestDb(); teardown = cleanup
     await initSchema(client)
-    await seedGenesis(client) // seconda chiamata: non deve duplicare
-    const branches = await client.execute('SELECT id, status, current_generation FROM branches')
-    expect(branches.rows).toHaveLength(1)
-    expect(branches.rows[0].id).toBe('rosso')
-    expect(branches.rows[0].status).toBe('alive')
-    expect(Number(branches.rows[0].current_generation)).toBe(0)
-    const gens = await client.execute('SELECT branch_id, number, model FROM generations')
-    expect(gens.rows).toHaveLength(1)
-    expect(gens.rows[0].number).toBe(0)
-    expect(gens.rows[0].model).toBe('seed')
+    const res = await client.execute('SELECT count(*) AS n FROM branches')
+    expect(Number(res.rows[0].n)).toBe(0)
   })
 })
