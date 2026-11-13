@@ -179,12 +179,16 @@
 
   // --- avvio ----------------------------------------------------------------
 
-  var avviato = false
+  var fermaTutto = null
 
   function avviaTelemetria() {
     var queue = []
-    // Contatore monotono per page-load: con t permette di ricostruire l'ordine reale.
-    var seq = 0
+    var seq = 0 // contatore monotono per page-load, insieme a t ricostruisce l'ordine reale
+    var disfa = []
+    function ascolta(target, tipo, fn, opz) {
+      target.addEventListener(tipo, fn, opz)
+      disfa.push(function () { target.removeEventListener(tipo, fn, opz) })
+    }
 
     function flush() {
       if (queue.length === 0) return
@@ -202,7 +206,7 @@
       if (queue.length >= 20) flush()
     }
 
-    document.addEventListener('click', function (ev) {
+    ascolta(document, 'click', function (ev) {
       var t = ev.target
       if (!t || !t.closest) return
       var text = clickText(t)
@@ -210,28 +214,33 @@
       if (text) e.text = text
       push(e)
     }, true)
-    document.addEventListener('input', function (ev) {
+    ascolta(document, 'input', function (ev) {
       var t = ev.target
       if (!t || !t.getAttribute || isProtectedInput(t)) return
       var text = inputText(t)
       var len = t.value && typeof t.value.length === 'number' ? t.value.length : text.length
       push({ type: 'input', selector: buildSelector(t), text: text, len: len })
     }, true)
-    g.addEventListener('scroll', throttle(function () {
+    ascolta(g, 'scroll', throttle(function () {
       var depth = Math.round(
         (g.scrollY / Math.max(1, document.body.scrollHeight - g.innerHeight)) * 100
       )
       push({ type: 'scroll', text: String(isFinite(depth) ? depth : 0) })
     }, 1000), { passive: true })
-    g.addEventListener('error', function (ev) {
+    ascolta(g, 'error', function (ev) {
       push({ type: 'error', text: ev.message ? String(ev.message).slice(0, 120) : undefined })
     })
-    setInterval(function () { push({ type: 'heartbeat' }) }, 15000)
-    document.addEventListener('visibilitychange', function () { if (document.hidden) flush() })
-    g.addEventListener('pagehide', flush)
+    var heartbeat = setInterval(function () { push({ type: 'heartbeat' }) }, 15000)
+    ascolta(document, 'visibilitychange', function () { if (document.hidden) flush() })
+    ascolta(g, 'pagehide', flush)
 
-    // pageview: caricamento + navigazioni dell'history API
-    var pageview = function () { push({ type: 'pageview' }) }
+    // pageview: al caricamento e quando cambia il pathname (history API, popstate)
+    var ultimoPath = g.location.pathname
+    var pageview = function () {
+      if (g.location.pathname === ultimoPath) return
+      ultimoPath = g.location.pathname
+      push({ type: 'pageview' })
+    }
     ;['pushState', 'replaceState'].forEach(function (m) {
       var orig = g.history[m]
       g.history[m] = function () {
@@ -239,16 +248,28 @@
         pageview()
         return r
       }
+      disfa.push(function () { g.history[m] = orig })
     })
-    g.addEventListener('popstate', pageview)
-    pageview()
+    ascolta(g, 'popstate', pageview)
+    push({ type: 'pageview' })
+
+    return function () {
+      clearInterval(heartbeat)
+      disfa.forEach(function (f) { f() })
+      flush()
+    }
   }
 
   function avvia() {
-    if (avviato) return
-    avviato = true
-    avviaTelemetria()
+    if (fermaTutto) return
+    fermaTutto = avviaTelemetria()
     if (g.__ESPERIMENTO) g.ramo = creaOggettoRamo(g.__ESPERIMENTO)
+  }
+
+  // Solo per i test: smonta listener e wrapper installati da avvia().
+  function ferma() {
+    if (fermaTutto) fermaTutto()
+    fermaTutto = null
   }
 
   g.Esperimento = {
@@ -260,6 +281,7 @@
     deliverTelemetry: deliverTelemetry,
     creaOggettoRamo: creaOggettoRamo,
     avvia: avvia,
+    ferma: ferma,
   }
 
   if (!g.__ESPERIMENTO_NO_AVVIO) avvia()

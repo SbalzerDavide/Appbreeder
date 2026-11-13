@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { describe, it, expect, vi, beforeAll } from 'vitest'
+import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest'
 
 type Cliente = {
   buildSelector(el: Element): string
@@ -218,5 +218,88 @@ describe('creaOggettoRamo', () => {
     ramo.locale.remove('k')
     expect(ramo.locale.get('k')).toBeNull()
     vi.unstubAllGlobals()
+  })
+})
+
+describe('avvia', () => {
+  type Ev = { type: string; path?: string }
+  let beacon: ReturnType<typeof vi.fn>
+  let E: { avvia(): void; ferma(): void }
+  const leggiBlob = async () => {
+    const out: Ev[] = []
+    for (const c of beacon.mock.calls) out.push(...JSON.parse(await (c[1] as Blob).text()).events)
+    return out
+  }
+
+  beforeEach(async () => {
+    vi.resetModules()
+    beacon = vi.fn(() => true)
+    vi.stubGlobal('navigator', { sendBeacon: beacon })
+    delete (globalThis as any).ramo
+    delete (globalThis as any).__ESPERIMENTO
+    ;(globalThis as any).__ESPERIMENTO_NO_AVVIO = true
+    history.replaceState(null, '', '/')
+    document.body.innerHTML = '<button id="b">ok</button>'
+    // @ts-expect-error script classico senza tipi
+    await import('../../public/kernel/cliente.js')
+    E = (globalThis as any).Esperimento
+  })
+  afterEach(() => {
+    E.ferma()
+    vi.unstubAllGlobals()
+    delete (globalThis as any).ramo
+    delete (globalThis as any).__ESPERIMENTO
+  })
+
+  it('avvia() chiamata due volte installa i listener una volta sola', async () => {
+    E.avvia(); E.avvia()
+    document.getElementById('b')!.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    window.dispatchEvent(new Event('pagehide'))
+    const ev = await leggiBlob()
+    expect(ev.filter((e) => e.type === 'click')).toHaveLength(1)
+    expect(ev.filter((e) => e.type === 'pageview')).toHaveLength(1)
+  })
+
+  it('pageview al caricamento, su pushState a nuovo path e su popstate; non su replaceState allo stesso path', async () => {
+    E.avvia()
+    history.replaceState(null, '', '/')
+    history.pushState(null, '', '/a')
+    history.pushState(null, '', '/b')
+    history.replaceState(null, '', '/a')
+    history.replaceState(null, '', '/a')
+    window.dispatchEvent(new PopStateEvent('popstate'))
+    window.dispatchEvent(new Event('pagehide'))
+    const pv = (await leggiBlob()).filter((e) => e.type === 'pageview').map((e) => e.path)
+    // load '/', push '/a', push '/b', replace '/a'; il secondo replace e il popstate (stesso path) no
+    expect(pv).toEqual(['/', '/a', '/b', '/a'])
+  })
+
+  it('popstate con pathname cambiato emette un pageview', async () => {
+    E.avvia()
+    history.pushState(null, '', '/x')
+    history.replaceState(null, '', '/y')
+    window.dispatchEvent(new PopStateEvent('popstate'))
+    window.dispatchEvent(new Event('pagehide'))
+    const pv = (await leggiBlob()).filter((e) => e.type === 'pageview').map((e) => e.path)
+    expect(pv).toEqual(['/', '/x', '/y'])
+  })
+
+  it('flush a 20 eventi in coda con un solo sendBeacon', async () => {
+    E.avvia() // 1 pageview in coda
+    const b = document.getElementById('b')!
+    for (let i = 0; i < 18; i++) b.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    expect(beacon).not.toHaveBeenCalled()
+    b.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    expect(beacon).toHaveBeenCalledTimes(1)
+    expect(JSON.parse(await (beacon.mock.calls[0][1] as Blob).text()).events).toHaveLength(20)
+  })
+
+  it('ramo è definito solo se __ESPERIMENTO è impostato prima di avvia()', () => {
+    E.avvia()
+    expect((globalThis as any).ramo).toBeUndefined()
+    E.ferma()
+    ;(globalThis as any).__ESPERIMENTO = { ramo: 'blu', io: 'abc' }
+    E.avvia()
+    expect((globalThis as any).ramo.io()).toBe('abc')
   })
 })
