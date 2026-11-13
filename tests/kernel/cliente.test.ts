@@ -1,0 +1,222 @@
+// @vitest-environment happy-dom
+import { describe, it, expect, vi, beforeAll } from 'vitest'
+
+type Cliente = {
+  buildSelector(el: Element): string
+  clickText(el: Element): string | undefined
+  inputText(el: Element): string
+  isProtectedInput(el: Element): boolean
+  throttle<T extends (...a: never[]) => void>(fn: T, ms: number): T
+  deliverTelemetry(payload: string, endpoint?: string): void
+  creaOggettoRamo(config: { ramo: string; io: string }, fetchImpl?: unknown): any
+}
+let buildSelector: Cliente['buildSelector'], clickText: Cliente['clickText'], inputText: Cliente['inputText']
+let isProtectedInput: Cliente['isProtectedInput'], throttle: Cliente['throttle']
+let deliverTelemetry: Cliente['deliverTelemetry'], creaOggettoRamo: Cliente['creaOggettoRamo']
+
+beforeAll(async () => {
+  ;(globalThis as any).__ESPERIMENTO_NO_AVVIO = true
+  // @ts-expect-error script classico senza tipi
+  await import('../../public/kernel/cliente.js')
+  ;({ buildSelector, clickText, inputText, isProtectedInput, throttle, deliverTelemetry, creaOggettoRamo } =
+    (globalThis as any).Esperimento as Cliente)
+})
+
+describe('buildSelector', () => {
+  it('usa l\'id quando presente', () => {
+    document.body.innerHTML = '<div><button id="go">vai</button></div>'
+    const el = document.getElementById('go')!
+    expect(buildSelector(el)).toContain('#go')
+  })
+  it('genera un path con tag e nth-of-type senza id', () => {
+    document.body.innerHTML = '<section><p>a</p><p>b</p></section>'
+    const second = document.querySelectorAll('p')[1]
+    const sel = buildSelector(second)
+    expect(sel).toMatch(/p:nth-of-type\(2\)/)
+  })
+})
+
+describe('clickText', () => {
+  it('risale all\'elemento interattivo più vicino (closest) e ne prende il testo', () => {
+    document.body.innerHTML = '<button id="b"><span id="inner">Vai</span> avanti</button>'
+    expect(clickText(document.getElementById('b')!)).toBe('Vai avanti')
+    expect(clickText(document.getElementById('inner')!)).toBe('Vai avanti')
+  })
+  it('accetta a, label, summary e [role="button"]', () => {
+    document.body.innerHTML =
+      '<a id="a" href="#">link</a><label id="l">campo</label>' +
+      '<details><summary id="s">apri</summary></details><div id="r" role="button">finto</div>'
+    expect(clickText(document.getElementById('a')!)).toBe('link')
+    expect(clickText(document.getElementById('l')!)).toBe('campo')
+    expect(clickText(document.getElementById('s')!)).toBe('apri')
+    expect(clickText(document.getElementById('r')!)).toBe('finto')
+  })
+  it('cattura anche il testo di elementi non interattivi (contenuti scritti dagli utenti)', () => {
+    document.body.innerHTML = '<ul><li id="voce">una voce scritta da qualcuno</li></ul><p id="p">para</p>'
+    expect(clickText(document.getElementById('voce')!)).toBe('una voce scritta da qualcuno')
+    expect(clickText(document.getElementById('p')!)).toBe('para')
+  })
+  it('cattura il testo anche dentro contenteditable e data-private', () => {
+    document.body.innerHTML =
+      '<div contenteditable="true"><button id="c">bozza</button></div>' +
+      '<section data-private><button id="d">ex privato</button></section>'
+    expect(clickText(document.getElementById('c')!)).toBe('bozza')
+    expect(clickText(document.getElementById('d')!)).toBe('ex privato')
+  })
+  it('normalizza gli spazi, tronca a 120 caratteri e ritorna undefined se vuoto', () => {
+    document.body.innerHTML =
+      '<p id="spazi">  a \n\n  b  </p><p id="lungo">' + 'x'.repeat(300) + '</p><div id="vuoto">  </div>'
+    expect(clickText(document.getElementById('spazi')!)).toBe('a b')
+    expect(clickText(document.getElementById('lungo')!)).toHaveLength(120)
+    expect(clickText(document.getElementById('vuoto')!)).toBeUndefined()
+  })
+})
+
+describe('isProtectedInput', () => {
+  it('protegge solo i campi password (il PIN): tutto il resto viene registrato', () => {
+    document.body.innerHTML =
+      '<input type="password" id="p"><input id="n"><input id="d" data-private><textarea id="t"></textarea>'
+    expect(isProtectedInput(document.getElementById('p')!)).toBe(true)
+    expect(isProtectedInput(document.getElementById('n')!)).toBe(false)
+    expect(isProtectedInput(document.getElementById('d')!)).toBe(false)
+    expect(isProtectedInput(document.getElementById('t')!)).toBe(false)
+  })
+})
+
+describe('inputText', () => {
+  it('legge il valore di input, textarea e select', () => {
+    document.body.innerHTML =
+      '<input id="i" value="ciao"><textarea id="t">riga uno\nriga due</textarea>' +
+      '<select id="s"><option value="a">A</option><option value="b" selected>B</option></select>'
+    expect(inputText(document.getElementById('i')!)).toBe('ciao')
+    expect(inputText(document.getElementById('t')!)).toBe('riga uno\nriga due')
+    expect(inputText(document.getElementById('s')!)).toBe('b')
+  })
+  it('legge il testo di un contenteditable', () => {
+    document.body.innerHTML = '<div id="e" contenteditable="true">scritto a mano</div>'
+    expect(inputText(document.getElementById('e')!)).toBe('scritto a mano')
+  })
+  it('tronca a 2000 caratteri', () => {
+    document.body.innerHTML = '<textarea id="t"></textarea>'
+    const t = document.getElementById('t') as HTMLTextAreaElement
+    t.value = 'y'.repeat(5000)
+    expect(inputText(t)).toHaveLength(2000)
+  })
+})
+
+describe('throttle', () => {
+  it('esegue al più una volta entro la finestra', () => {
+    vi.useFakeTimers()
+    const spy = vi.fn()
+    const t = throttle(spy, 100)
+    t(); t(); t()
+    expect(spy).toHaveBeenCalledTimes(1)
+    vi.advanceTimersByTime(120)
+    t()
+    expect(spy).toHaveBeenCalledTimes(2)
+    vi.useRealTimers()
+  })
+})
+
+describe('deliverTelemetry', () => {
+  it('non usa fetch quando sendBeacon accetta il payload', () => {
+    const sendBeacon = vi.fn(() => true)
+    const fetchMock = vi.fn(() => Promise.resolve(new Response()))
+    vi.stubGlobal('navigator', { sendBeacon })
+    vi.stubGlobal('fetch', fetchMock)
+
+    deliverTelemetry('{"events":[]}')
+
+    expect(sendBeacon).toHaveBeenCalledOnce()
+    expect(fetchMock).not.toHaveBeenCalled()
+    vi.unstubAllGlobals()
+  })
+
+  it.each([
+    ['rifiuta', vi.fn(() => false)],
+    ['lancia', vi.fn(() => { throw new Error('quota') })],
+  ])('usa fetch quando sendBeacon %s', (_label, sendBeacon) => {
+    const fetchMock = vi.fn(() => Promise.resolve(new Response()))
+    vi.stubGlobal('navigator', { sendBeacon })
+    vi.stubGlobal('fetch', fetchMock)
+
+    deliverTelemetry('{"events":[]}')
+
+    expect(fetchMock).toHaveBeenCalledWith('/api/telemetry', expect.objectContaining({
+      method: 'POST',
+      keepalive: true,
+      headers: { 'Content-Type': 'application/json' },
+    }))
+    vi.unstubAllGlobals()
+  })
+
+  it('usa fetch quando sendBeacon non è disponibile', () => {
+    const fetchMock = vi.fn(() => Promise.resolve(new Response()))
+    vi.stubGlobal('navigator', {})
+    vi.stubGlobal('fetch', fetchMock)
+
+    deliverTelemetry('{"events":[]}')
+
+    expect(fetchMock).toHaveBeenCalledOnce()
+    vi.unstubAllGlobals()
+  })
+})
+
+describe('creaOggettoRamo', () => {
+  const risposta = (status: number, corpo: unknown) =>
+    Promise.resolve(new Response(JSON.stringify(corpo), { status }))
+
+  it('crea: POST /api/ramo/blu/voci con {dati}', async () => {
+    const f = vi.fn(() => risposta(201, { documento: { id: 'a' } }))
+    const ramo = creaOggettoRamo({ ramo: 'blu', io: 'abc' }, f)
+    const doc = await ramo.crea('voci', { t: 'x' })
+    expect(doc).toEqual({ id: 'a' })
+    const [url, init] = f.mock.calls[0] as unknown as [string, RequestInit]
+    expect(url).toBe('/api/ramo/blu/voci')
+    expect(init.method).toBe('POST')
+    expect(init.body).toBe('{"dati":{"t":"x"}}')
+  })
+  it('incrementa: POST .../incrementa con {campo, delta:1}', async () => {
+    const f = vi.fn(() => risposta(200, { documento: { id: 'p1', n: 1 } }))
+    const ramo = creaOggettoRamo({ ramo: 'blu', io: 'abc' }, f)
+    await ramo.incrementa('punti', 'p1', 'n')
+    const [url, init] = f.mock.calls[0] as unknown as [string, RequestInit]
+    expect(url).toBe('/api/ramo/blu/punti/p1/incrementa')
+    expect(init.body).toBe('{"campo":"n","delta":1}')
+  })
+  it('errore HTTP: rifiuta con codice', async () => {
+    const f = vi.fn(() => risposta(409, { errore: 'esiste' }))
+    const ramo = creaOggettoRamo({ ramo: 'blu', io: 'abc' }, f)
+    await expect(ramo.crea('voci', {}, 'a')).rejects.toMatchObject({ codice: 'esiste' })
+  })
+  it('leggi: null su 404; elenca passa i parametri; aggiorna usa PATCH', async () => {
+    const f = vi.fn((url: string) =>
+      url.endsWith('/zz') ? risposta(404, { errore: 'non_trovato' }) : risposta(200, { documenti: [], documento: {} }))
+    const ramo = creaOggettoRamo({ ramo: 'blu', io: 'abc' }, f)
+    expect(await ramo.leggi('voci', 'zz')).toBeNull()
+    await ramo.elenca('voci', { limite: 5, ordine: 'desc' })
+    expect((f.mock.calls[1] as unknown as [string])[0]).toBe('/api/ramo/blu/voci?limite=5&ordine=desc')
+    await ramo.aggiorna('voci', 'a b', { x: 1 })
+    const [url, init] = f.mock.calls[2] as unknown as [string, RequestInit]
+    expect(url).toBe('/api/ramo/blu/voci/a%20b')
+    expect(init.method).toBe('PATCH')
+    expect(init.body).toBe('{"campi":{"x":1}}')
+  })
+  it('io() e locale su localStorage con prefisso', () => {
+    // happy-dom sotto Node recente non espone localStorage: ne stubbiamo uno in memoria.
+    const mem = new Map<string, string>()
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => mem.get(k) ?? null,
+      setItem: (k: string, v: string) => void mem.set(k, v),
+      removeItem: (k: string) => void mem.delete(k),
+    })
+    const ramo = creaOggettoRamo({ ramo: 'blu', io: 'abc' }, vi.fn())
+    expect(ramo.io()).toBe('abc')
+    ramo.locale.set('k', { a: 1 })
+    expect(localStorage.getItem('ramo:blu:k')).toBe('{"a":1}')
+    expect(ramo.locale.get('k')).toEqual({ a: 1 })
+    ramo.locale.remove('k')
+    expect(ramo.locale.get('k')).toBeNull()
+    vi.unstubAllGlobals()
+  })
+})
