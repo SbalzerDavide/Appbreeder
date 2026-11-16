@@ -73,13 +73,8 @@ test('uno script esterno non ammesso è bloccato dalla CSP e non esegue', async 
 
   await expect(page.addScriptTag({ url: 'https://example.com/x.js' })).rejects.toThrow()
 
-  // Il tag è nel DOM, ma il browser non ha scaricato né eseguito lo script: lo vieta script-src.
-  const esito = await page.evaluate(() => {
-    const w = window as unknown as { esternoCaricato?: boolean }
-    return { esterno: w.esternoCaricato, scriptPresente: !!document.querySelector('script[src="https://example.com/x.js"]') }
-  })
-  expect(esito.scriptPresente).toBe(true)
-  expect(esito.esterno).toBeUndefined()
+  // Il tag è nel DOM, ma il browser non lo ha caricato: la prova è la violazione di script-src.
+  expect(await page.evaluate(() => !!document.querySelector('script[src="https://example.com/x.js"]'))).toBe(true)
   // Chromium riporta la direttiva effettiva (script-src-elem) o quella di ripiego (script-src);
   // l'evento securitypolicyviolation è asincrono, quindi si attende.
   await expect.poll(() => page.evaluate(() => (window as unknown as { violazioni: string[] }).violazioni)).toEqual(

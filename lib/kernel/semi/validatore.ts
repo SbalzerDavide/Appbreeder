@@ -317,6 +317,8 @@ class Raccolta {
 const STATO = 'lo stato individuale si salva solo con ramo.locale.get/set/remove e quello condiviso con ramo.crea/aggiorna/incrementa; sostituisci questo uso con l\'API ramo.'
 const RETE = 'il seme non parla con la rete e l\'unico canale verso il server è l\'oggetto ramo (ramo.elenca, ramo.leggi, ramo.crea, ramo.aggiorna, ramo.incrementa); togli questa chiamata e usa ramo.'
 
+const KERNEL = 'il seme non deve toccare gli interni del kernel, che possono cambiare senza preavviso e che il kernel gestisce da solo; togli questo riferimento e usa solo l\'oggetto ramo (ramo.elenca, ramo.leggi, ramo.crea, ramo.aggiorna, ramo.incrementa, ramo.io, ramo.locale).'
+
 const VIETATI: { chiave: string; re: RegExp; testo: string }[] = [
   { chiave: 'localStorage', re: /\blocalStorage\b/g, testo: `il seme usa localStorage, che non è ammesso: ${STATO}` },
   { chiave: 'sessionStorage', re: /\bsessionStorage\b/g, testo: `il seme usa sessionStorage, che non è ammesso: ${STATO}` },
@@ -332,6 +334,9 @@ const VIETATI: { chiave: string; re: RegExp; testo: string }[] = [
   { chiave: 'import(', re: /\bimport\s*\(/g, testo: 'il seme usa import() dinamico, che non è ammesso: carica le librerie solo con il loro tag <script> (con integrity e crossorigin) e importa i moduli ES con import statico dall\'URL esatto della lista.' },
   { chiave: '/api/', re: /\/api\//g, testo: 'il file contiene la stringa "/api/": il seme non chiama mai le API del kernel direttamente, usa solo l\'oggetto ramo. Togli ogni percorso /api/.' },
   { chiave: '/b/', re: /\/b\//g, testo: 'il file contiene la stringa "/b/": il seme non conosce il proprio percorso, id o colore (l\'oggetto ramo li ricava da solo). Togli ogni riferimento a /b/.' },
+  { chiave: '__ESPERIMENTO', re: /__ESPERIMENTO/g, testo: `il seme legge o scrive __ESPERIMENTO, la configurazione che il kernel inietta prima del seme: ${KERNEL}` },
+  // Solo usi da codice (accesso a membro, dal global, assegnazione): la parola «Esperimento» nel testo visibile resta libera.
+  { chiave: 'Esperimento', re: /\b(?:window|globalThis|self|top|parent)\s*(?:\?\.|\.)\s*Esperimento\b|\b(?:window|globalThis|self|top|parent)\s*\[\s*["'`]Esperimento["'`]|\bEsperimento\??\.[A-Za-z_$]|\bEsperimento\s*\[|[=(]\s*Esperimento\s*[;,)\n]/g, testo: `il seme usa Esperimento, l'oggetto interno del cliente del kernel (telemetria e avvio): ${KERNEL}` },
   { chiave: 'eval', re: /\beval\s*\(|\bFunction\s*\(/g, testo: 'il seme usa eval o new Function: la Content-Security-Policy del ramo li blocca, quindi quel codice non girerebbe. Scrivi il codice direttamente.' },
 ]
 

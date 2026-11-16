@@ -3,7 +3,6 @@ import { resolveRoute } from '@/lib/kernel/routing'
 import { SESSION_COOKIE, ADMIN_COOKIE } from '@/lib/kernel/cookie-names'
 import { createInviteCookie, INVITE_COOKIE, isValidInviteCookie } from '@/lib/kernel/invite'
 import { verifySessionCookieValue } from '@/lib/kernel/session-token'
-import { BRANCH_ID_HEADER, branchIdFromPath } from '@/lib/kernel/branch-path'
 
 export async function middleware(req: NextRequest) {
   const { pathname, searchParams } = req.nextUrl
@@ -21,13 +20,8 @@ export async function middleware(req: NextRequest) {
   })
 
   switch (decision.action) {
-    case 'allow': {
-      const requestHeaders = new Headers(req.headers)
-      const branchId = branchIdFromPath(pathname)
-      if (branchId) requestHeaders.set(BRANCH_ID_HEADER, branchId)
-      else requestHeaders.delete(BRANCH_ID_HEADER)
-      return NextResponse.next({ request: { headers: requestHeaders } })
-    }
+    case 'allow':
+      return NextResponse.next()
     case 'redirect': {
       const url = req.nextUrl.clone(); url.pathname = decision.to; url.search = ''
       return NextResponse.redirect(url)

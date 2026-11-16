@@ -31,7 +31,7 @@ export type EventContext = {
 export type SessionEventContext = Pick<EventContext, 'sessionId' | 'userId'>
 
 const MAX_TEXT = 120
-// Testo digitato: tetto più alto, i rami ammettono voci lunghe (il muro arriva a 560).
+// Testo digitato: tetto più alto, perché i semi possono ammettere voci lunghe (allineato al cliente).
 const MAX_INPUT_TEXT = 2000
 // Limite superiore per meta.len: valori oltre questa soglia sono assurdi e vengono bloccati qui.
 const MAX_LEN = 10_000

@@ -368,6 +368,19 @@ describe('validaSeme — stato e rete', () => {
     expect(r.errori.some((e) => e.includes('/b/'))).toBe(true)
   })
 
+  it('__ESPERIMENTO nel file → errore sugli interni del kernel', () => {
+    const r = validaSeme(seme({ corpo: CORPO + `<script>const cfg = window.__ESPERIMENTO</script>` }), LIBRERIE)
+    expect(r.errori.some((e) => e.includes('__ESPERIMENTO') && e.includes('non deve toccare gli interni del kernel'))).toBe(true)
+  })
+
+  it('Esperimento usato da codice → errore sugli interni del kernel; la parola nel testo visibile no', () => {
+    for (const codice of ['Esperimento.ferma()', 'window.Esperimento', "globalThis['Esperimento']", 'const E = Esperimento;']) {
+      const r = validaSeme(seme({ corpo: CORPO + `<script>${codice}</script>` }), LIBRERIE)
+      expect(r.errori.some((e) => e.includes('il seme usa Esperimento') && e.includes('non deve toccare gli interni del kernel')), codice).toBe(true)
+    }
+    expect(errori(seme({ corpo: CORPO + '<h1>Esperimento numero 3. Esperimento riuscito.</h1>' }))).toEqual([])
+  })
+
   it('ogni violazione dello stesso tipo è segnalata una volta sola', () => {
     const corpo = CORPO + `<script>localStorage.a = 1; localStorage.b = 2</script>`
     expect(errori(seme({ corpo })).filter((e) => e.includes('localStorage'))).toHaveLength(1)
