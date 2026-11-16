@@ -29,6 +29,31 @@ describe('prompt dell\'engine', () => {
     for (const v of ['PROGETTO', 'ESTRATTO_DIR', 'LAVORO_DIR', 'GIORNO']) expect(testo).toContain(v)
   })
 
+  it('digest.md descrive risposta, file da scrivere e validazione', () => {
+    const testo = leggi(file.digest)
+    for (const chiave of ['"sopraSoglia"', '"proposta"', '"forkRichiesto"', '"motivazioneFork"', '"segmento"', '"riepilogo"'])
+      expect(testo).toContain(chiave)
+    for (const nome of ['proposta.html', 'changelog.md', 'digest.md', 'figlio.html', 'figlio-changelog.md'])
+      expect(testo).toContain(nome)
+    expect(testo).toContain('npm run valida-seme')
+    expect(testo).toContain('engine/CONTRATTO-SEME.md')
+    expect(testo).toContain('engine/COSTITUZIONE.md')
+  })
+
+  it('digest.md mette lobby nella forma di riepilogo.json', () => {
+    expect(leggi(file.digest)).toContain('lobby: { <id>: <numero di scelte in lobby> } }')
+    expect(leggi(file.digest)).not.toContain('`lobby`, se presente')
+  })
+
+  it('COSTITUZIONE.md fissa geni premiati da 2 notti e un gene per notte', () => {
+    const testo = leggi(file.costituzione)
+    expect(testo).toContain('almeno 2 notti')
+    expect(testo).toContain('un gene amplificato per notte')
+    expect(testo).toContain('mai un redesign')
+    expect(testo).toContain('engine/CONTRATTO-SEME.md')
+    expect(testo).toContain('engine/librerie-ammesse.json')
+  })
+
   it.each(Object.entries(file))('%s non nomina semi o rami concreti', (_nome, p) => {
     const testo = leggi(p).toLowerCase()
     for (const parola of vietate) expect(testo, `contiene «${parola}»`).not.toContain(parola.toLowerCase())

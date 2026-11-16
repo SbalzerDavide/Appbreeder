@@ -35,8 +35,11 @@ inventarlo: rispondi con `rami: []` e spiega cosa manca in `riepilogo`.
 2. `engine/CONTRATTO-SEME.md`: le regole che ogni file proposto deve rispettare, l'API `ramo`, i
    limiti, le trappole del validatore. `engine/librerie-ammesse.json`: le sole librerie
    utilizzabili, con URL e `integrity` esatti.
-3. `ESTRATTO_DIR/riepilogo.json`: `{ da, a, rami: [{ id, sessioni, utenti, sopraSoglia }] }`.
-   `da` e `a` delimitano la finestra (millisecondi); `rami` elenca **tutti** i rami vivi.
+3. `ESTRATTO_DIR/riepilogo.json`:
+   `{ da, a, rami: [{ id, sessioni, utenti, sopraSoglia }], lobby: { <id>: <numero di scelte in lobby> } }`.
+   `da` e `a` delimitano la finestra (millisecondi); `rami` elenca **tutti** i rami vivi; `lobby`
+   dice, per ogni ramo, quante sessioni ci sono arrivate scegliendolo dalla lobby: con più rami
+   vivi è la misura di quale ramo le persone preferiscono.
 4. Per ogni ramo **sopra soglia**:
    - `ESTRATTO_DIR/estratto-<id>.json` (descritto sotto);
    - `rami/<id>/index.html`: il file attuale del ramo, la base di ogni proposta;
@@ -71,15 +74,13 @@ Tutto riguarda la finestra `da`–`a` e le sole pagine del ramo.
 - `documenti`: `[{ collezione, totale, nuovi, campi, ultimi }]`, la memoria condivisa del ramo per
   collezione: documenti in tutto, creati nella finestra, nomi dei campi presenti, gli ultimi
   documenti (al massimo 20).
-- `lobby`, se presente: per ogni ramo, quante sessioni ci sono arrivate scegliendolo dalla lobby.
-  Con più rami vivi è la misura di quale ramo le persone preferiscono.
 
 ## 2. Digest (per ogni ramo sopra soglia)
 
 Ricava, citando i numeri:
 
 - **uso**: sessioni e persone; elementi usati e da quante persone; elementi del file mai toccati;
-  permanenza e scroll;
+  permanenza e scroll; con più rami vivi, le scelte in lobby (`lobby` di `riepilogo.json`);
 - **testi**: per campo, cosa hanno scritto le persone (inviato o abbandonato); temi ricorrenti,
   richieste o lamentele rivolte alla pagina, reazioni positive o negative;
 - **errori e frustrazione**: testi degli errori, rage click (su quale elemento), sessioni brevi;
