@@ -1,7 +1,5 @@
-import fs from 'node:fs'
-import path from 'node:path'
 import { getDb, initSchema } from '../lib/kernel/db'
-import { estraiFinestra } from '../lib/ciclo/estrai'
+import { estraiFinestra, scriviEstratto } from '../lib/ciclo/estrai'
 import { ultimaFinestra } from '../lib/ciclo/finestra'
 
 // Uso: npm run ciclo:estrai -- --out <dir> [--da <ms>|auto] [--a <ms>]
@@ -43,19 +41,7 @@ async function main(): Promise<number> {
     return 1
   }
   const estratto = await estraiFinestra(db, { da, a })
-  const out = opz.out
-  fs.mkdirSync(out, { recursive: true })
-  // Un'estrazione ripetuta non lascia gli estratti dei rami nel frattempo archiviati.
-  for (const f of fs.readdirSync(out)) if (/^estratto-.*\.json$/.test(f)) fs.rmSync(path.join(out, f))
-  const riepilogo = {
-    da, a,
-    rami: estratto.rami.map((r) => ({ id: r.id, sessioni: r.sessioni, utenti: r.utenti, sopraSoglia: r.sopraSoglia })),
-    lobby: estratto.lobby,
-  }
-  fs.writeFileSync(path.join(out, 'riepilogo.json'), JSON.stringify(riepilogo, null, 2))
-  for (const r of estratto.rami) {
-    fs.writeFileSync(path.join(out, `estratto-${r.id}.json`), JSON.stringify(r, null, 2))
-  }
+  const riepilogo = scriviEstratto(opz.out, estratto)
   console.log(JSON.stringify(riepilogo, null, 2))
   return 0
 }

@@ -219,3 +219,30 @@ export async function estraiFinestra(db: Client, { da, a }: { da: number; a: num
   }
   return { da, a, rami: out, lobby }
 }
+
+export type Riepilogo = {
+  da: number
+  a: number
+  rami: { id: string; sessioni: number; utenti: number; sopraSoglia: boolean }[]
+  lobby: Record<string, number>
+}
+
+/**
+ * Scrive `<dir>/riepilogo.json` ({ da, a, rami, lobby }) e `<dir>/estratto-<id>.json`, e restituisce
+ * il riepilogo. Gli `estratto-*.json` già presenti vengono tolti: un'estrazione ripetuta non lascia
+ * gli estratti dei rami nel frattempo archiviati.
+ */
+export function scriviEstratto(dir: string, estratto: Estratto): Riepilogo {
+  fs.mkdirSync(dir, { recursive: true })
+  for (const f of fs.readdirSync(dir)) if (/^estratto-.*\.json$/.test(f)) fs.rmSync(path.join(dir, f))
+  const riepilogo: Riepilogo = {
+    da: estratto.da, a: estratto.a,
+    rami: estratto.rami.map((r) => ({ id: r.id, sessioni: r.sessioni, utenti: r.utenti, sopraSoglia: r.sopraSoglia })),
+    lobby: estratto.lobby,
+  }
+  fs.writeFileSync(path.join(dir, 'riepilogo.json'), JSON.stringify(riepilogo, null, 2))
+  for (const r of estratto.rami) {
+    fs.writeFileSync(path.join(dir, `estratto-${r.id}.json`), JSON.stringify(r, null, 2))
+  }
+  return riepilogo
+}

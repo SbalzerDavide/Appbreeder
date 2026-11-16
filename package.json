@@ -22,13 +22,15 @@
     "ciclo:applica": "tsx --env-file-if-exists=.env scripts/ciclo-applica.ts",
     "ciclo:anteprima": "tsx --env-file-if-exists=.env scripts/ciclo-anteprima.ts",
     "ciclo:fork": "tsx --env-file-if-exists=.env scripts/ciclo-fork.ts",
-    "ciclo:archivia": "tsx --env-file-if-exists=.env scripts/ciclo-archivia.ts"
+    "ciclo:archivia": "tsx --env-file-if-exists=.env scripts/ciclo-archivia.ts",
+    "ciclo:notturno": "tsx --env-file-if-exists=.env scripts/ciclo-notturno.ts"
   },
   "dependencies": {
     "next": "^15.1.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
-    "@libsql/client": "^0.14.0"
+    "@libsql/client": "^0.14.0",
+    "@anthropic-ai/claude-agent-sdk": "^0.3.325"
   },
   "devDependencies": {
     "typescript": "^5.6.0",
