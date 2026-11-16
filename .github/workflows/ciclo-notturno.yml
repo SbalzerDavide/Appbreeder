@@ -1,0 +1,123 @@
+# Esecutore cloud del ciclo (spec §7.1): ogni notte una notte del ciclo contro il DB kernel di
+# produzione (Turso), con l'agente del digest via API; le nuove generazioni (solo rami/ e lineage/)
+# vengono committate e spinte sul branch, e il deploy pubblico parte dal push.
+# Senza rami vivi il runner esce con 0 senza toccare nulla e il workflow finisce senza commit.
+#
+# Segreti: ANTHROPIC_API_KEY, TURSO_KERNEL_URL, TURSO_KERNEL_TOKEN, SESSION_SECRET, INVITE_CODE,
+# SONDA_PIN. Variabili: CLAUDE_MODEL (default claude-sonnet-5-5), CICLO_BUDGET_USD (default 5).
+# Ogni passo riceve solo i segreti che gli servono; il token per il push solo il passo del push.
+
+name: Ciclo notturno
+
+on:
+  schedule:
+    - cron: '0 3 * * *'
+  workflow_dispatch:
+
+# Cron e avvio manuale non si sovrappongono: il secondo aspetta che il primo finisca.
+concurrency:
+  group: ciclo-notturno
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+defaults:
+  run:
+    # `shell: bash` esplicito: bash -eo pipefail (senza, `| tee` nasconderebbe l'uscita del runner).
+    shell: bash
+
+jobs:
+  notte:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          # Nessun token salvato in .git/config: lo riceve solo il passo del push.
+          persist-credentials: false
+
+      - name: Node 22
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Dipendenze
+        run: npm ci
+
+      - name: Chromium per l'health check
+        run: npx playwright install --with-deps chromium
+
+      # La build non legge il DB né i segreti: nessuna variabile d'ambiente.
+      - name: Build
+        run: npm run build
+
+      - name: Avvio dell'app
+        env:
+          TURSO_KERNEL_URL: ${{ secrets.TURSO_KERNEL_URL }}
+          TURSO_KERNEL_TOKEN: ${{ secrets.TURSO_KERNEL_TOKEN }}
+          SESSION_SECRET: ${{ secrets.SESSION_SECRET }}
+          INVITE_CODE: ${{ secrets.INVITE_CODE }}
+        run: nohup npm start -- -p 3000 > "$RUNNER_TEMP/server.log" 2>&1 &
+
+      - name: Attesa di /api/health
+        run: |
+          for _ in $(seq 1 60); do
+            if curl -fsS http://localhost:3000/api/health > /dev/null 2>&1; then
+              echo "App pronta."
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "L'app non risponde su /api/health dopo 60 s." >&2
+          exit 1
+
+      - name: Notte del ciclo
+        env:
+          TURSO_KERNEL_URL: ${{ secrets.TURSO_KERNEL_URL }}
+          TURSO_KERNEL_TOKEN: ${{ secrets.TURSO_KERNEL_TOKEN }}
+          SESSION_SECRET: ${{ secrets.SESSION_SECRET }}
+          INVITE_CODE: ${{ secrets.INVITE_CODE }}
+          SONDA_PIN: ${{ secrets.SONDA_PIN }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          CLAUDE_MODEL: ${{ vars.CLAUDE_MODEL || 'claude-sonnet-5-5' }}
+          CICLO_BUDGET_USD: ${{ vars.CICLO_BUDGET_USD }}
+        # Lo stdout del runner è il riepilogo JSON (i log vanno su stderr); --silent toglie
+        # l'intestazione di npm. Uscita diversa da 0 → il job fallisce e non si committa nulla.
+        run: >-
+          npm run --silent ciclo:notturno -- --base http://localhost:3000 --modello "$CLAUDE_MODEL"
+          | tee "$RUNNER_TEMP/esito-notte.json"
+
+      # Spec §7.2: la notte modifica solo rami/ e lineage/; qualunque altro percorso blocca il commit.
+      - name: Gate del diff
+        run: bash scripts/ciclo-gate-diff.sh
+
+      - name: Commit e push
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: >-
+          bash scripts/ciclo-pubblica.sh
+          "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          "$GITHUB_REF_NAME"
+
+      - name: Riepilogo della notte
+        if: always()
+        run: |
+          esito="$RUNNER_TEMP/esito-notte.json"
+          if [ -s "$esito" ]; then
+            cat "$esito"
+            {
+              echo '### Riepilogo della notte'
+              echo '```json'
+              cat "$esito"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Il runner non ha prodotto un riepilogo."
+          fi
+
+      - name: Log dell'app
+        if: failure()
+        run: tail -n 200 "$RUNNER_TEMP/server.log" || true
