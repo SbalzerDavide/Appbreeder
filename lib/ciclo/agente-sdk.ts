@@ -50,68 +50,85 @@ function segmentoSegreto(seg: string): boolean {
   return s === '.git' || s.startsWith('.env')
 }
 
-/** Le regole degli strumenti: lettura nel progetto (mai `.env*`), scrittura solo in `.ciclo/`. */
-export function permesso(cwd: string, nome: string, input: Record<string, unknown>): { ok: true } | { ok: false; motivo: string } {
-  const no = (motivo: string) => ({ ok: false as const, motivo })
-  const percorso = (v: unknown) => (typeof v === 'string' && v !== '' ? path.resolve(cwd, v) : null)
-  const segreto = (f: string) => /^\.env/i.test(path.basename(f)) || inGit(cwd, f)
-  // Il CLI espande `~` e `~/...` nella home: per `path.resolve` sarebbero dentro il progetto.
-  for (const campo of ['path', 'file_path', 'pattern'] as const) {
-    if (campo === 'pattern' && nome !== 'Glob') continue // il `pattern` di Grep è il testo cercato
-    const v = input[campo]
-    if (typeof v === 'string' && v.trimStart().startsWith('~')) return no('Niente percorsi con ~: usa percorsi dentro il progetto.')
+/**
+ * I caratteri ammessi, per costruzione: niente spazi né caratteri di controllo (il CLI fa `trim()`
+ * e `' /etc'` diventerebbe `/etc`), niente `~` (home), `$` o `%` (variabili), `\` né unicode.
+ */
+const CARATTERI_PERCORSO = /^[A-Za-z0-9._\-/]+$/
+const CARATTERI_SCHEMA = /^[A-Za-z0-9._\-/*?{},[\]]+$/
+/** I campi che gli strumenti trattano come percorsi. */
+const CAMPI_PERCORSO = ['path', 'file_path', 'notebook_path'] as const
+
+type Esito = { ok: true } | { ok: false; motivo: string }
+const no = (motivo: string) => ({ ok: false as const, motivo })
+const NO_CARATTERI = 'Percorso non ammesso: solo lettere, cifre e . _ - / (niente spazi, ~, $, %, \\).'
+const NO_RISALITA = 'Niente «..»: resta dentro il progetto.'
+const NO_FUORI = 'Puoi usare solo percorsi dentro il progetto.'
+const NO_SEGRETI = 'I file .env e la cartella .git non si leggono.'
+
+/** Un percorso ammesso, risolto e normalizzato dentro `cwd`, mai in `.git` né su un `.env*`. */
+function esaminaPercorso(cwd: string, v: unknown): { ok: true; file: string } | { ok: false; motivo: string } {
+  if (typeof v !== 'string' || !CARATTERI_PERCORSO.test(v)) return no(NO_CARATTERI)
+  if (v.split('/').includes('..')) return no(NO_RISALITA)
+  const file = path.normalize(path.resolve(cwd, v))
+  if (!dentro(cwd, file)) return no(NO_FUORI)
+  if (path.relative(cwd, file).split('/').some(segmentoSegreto)) return no(NO_SEGRETI)
+  return { ok: true, file }
+}
+
+/**
+ * Uno schema di Glob ammesso: caratteri dell'elenco, nessun `..` (neanche tra le graffe), la parte
+ * fissa prima del primo carattere jolly dentro `cwd`, e nessun segmento o alternativa `.git`/`.env*`.
+ */
+function esaminaSchema(cwd: string, s: unknown): Esito {
+  if (typeof s !== 'string' || !CARATTERI_SCHEMA.test(s)) return no('Schema di Glob non ammesso: solo lettere, cifre, . _ - / e * ? { } , [ ].')
+  if (s.split(/[/{},]/).includes('..')) return no(NO_RISALITA)
+  const jolly = s.search(/[*?{}[\],]/)
+  const fisso = jolly < 0 ? s : s.slice(0, jolly)
+  const radice = fisso.slice(0, fisso.lastIndexOf('/') + 1)
+  const base = path.normalize(path.resolve(cwd, radice || '.'))
+  if (!dentro(cwd, base)) return no(NO_FUORI)
+  const segmenti = [...path.relative(cwd, base).split('/'), ...s.slice(radice.length).split(/[/{},]/)]
+  if (segmenti.some(segmentoSegreto)) return no('Glob non cerca dentro .git né i file .env.')
+  return { ok: true }
+}
+
+/**
+ * Le regole degli strumenti: lettura nel progetto (mai `.git/` né `.env*`), scrittura solo in
+ * `.ciclo/`. Ogni campo percorso passa da un elenco di caratteri ammessi prima di essere risolto, così
+ * il risolutore del CLI (che fa `trim()`, espande `~`, ...) non può vedere un percorso diverso dal nostro.
+ */
+export function permesso(cwd: string, nome: string, input: Record<string, unknown>): Esito {
+  if (nome === STRUMENTO_RISPOSTA) return { ok: true }
+  const file: Partial<Record<(typeof CAMPI_PERCORSO)[number], string>> = {}
+  for (const campo of CAMPI_PERCORSO) {
+    if (input[campo] === undefined) continue
+    const e = esaminaPercorso(cwd, input[campo])
+    if (!e.ok) return e
+    file[campo] = e.file
   }
   switch (nome) {
-    case STRUMENTO_RISPOSTA:
+    case STRUMENTO_VALIDA:
+      if (!file.path || !inCiclo(cwd, file.path)) return no('valida_seme accetta solo file dentro .ciclo/.')
       return { ok: true }
-    case STRUMENTO_VALIDA: {
-      const f = percorso(input.path)
-      if (!f || !inCiclo(cwd, f)) return no('valida_seme accetta solo file dentro .ciclo/.')
+    case 'Read':
+      if (!file.file_path) return no('Read vuole un file_path dentro il progetto.')
       return { ok: true }
-    }
-    case 'Read': {
-      const f = percorso(input.file_path)
-      if (!f || !dentro(cwd, f)) return no('Puoi leggere solo file dentro il progetto.')
-      if (segreto(f)) return no('I file .env e la cartella .git non si leggono.')
-      return { ok: true }
-    }
     case 'Glob':
-    case 'Grep': {
-      const f = input.path === undefined ? cwd : percorso(input.path)
-      if (!f || !dentro(cwd, f)) return no('Puoi cercare solo dentro il progetto.')
-      if (segreto(f)) return no('I file .env e la cartella .git non si leggono.')
+    case 'Grep':
       // Il CLI lancia `rg --hidden --glob '!.git' ... --glob <glob>` e in ripgrep vince l'ultimo glob:
       // qualunque `glob` («*», «{.gi?,.gi?/**}», ...) può riaprire .git e i file ignorati come .env.
       // Niente `glob`, la ricerca si restringe con `path`. (`type` non scavalca le esclusioni.)
       if (nome === 'Grep' && input.glob !== undefined) {
         return no('Con Grep non usare il parametro glob: restringi la ricerca con path.')
       }
-      // Grep non ha file_path; se arriva, vale come path (difesa in profondità).
-      if (nome === 'Grep' && input.file_path !== undefined) {
-        const g = percorso(input.file_path)
-        if (!g || !dentro(cwd, g)) return no('Puoi cercare solo dentro il progetto.')
-        if (segreto(g)) return no('I file .env e la cartella .git non si leggono.')
-      }
-      if (nome === 'Glob') {
-        // Glob elenca solo nomi: lo schema resta nel progetto (assoluto dentro cwd, mai `..`) e
-        // nessun suo segmento, né alternativa di `{a,b}`, è `.git` o un `.env*`.
-        const schema = input.pattern
-        if (typeof schema !== 'string' || schema === '') return no('Glob vuole uno schema.')
-        const segmenti = schema.split(/[\\/{},]/)
-        if (segmenti.includes('..')) return no('Glob non risale con «..»: resta dentro il progetto.')
-        if (path.isAbsolute(schema) && !dentro(cwd, path.resolve(schema))) return no('Puoi cercare solo dentro il progetto.')
-        if (segmenti.some(segmentoSegreto)) return no('Glob non cerca dentro .git né i file .env.')
-      }
+      // Il `pattern` di Grep è il testo cercato; quello di Glob è uno schema di percorsi.
+      if (nome === 'Glob') return esaminaSchema(cwd, input.pattern)
       return { ok: true }
-    }
     case 'Write':
-    case 'Edit': {
-      const f = percorso(input.file_path)
-      if (!f || !inCiclo(cwd, f)) {
-        return no('Puoi scrivere solo dentro .ciclo/ (LAVORO_DIR).')
-      }
+    case 'Edit':
+      if (!file.file_path || !inCiclo(cwd, file.file_path)) return no('Puoi scrivere solo dentro .ciclo/ (LAVORO_DIR).')
       return { ok: true }
-    }
     default:
       return no(`Strumento non disponibile in questo ambiente: ${nome}.`)
   }

@@ -121,6 +121,60 @@ describe('permesso', () => {
     expect(ok('Grep', { pattern: 'x', file_path: 'lineage/rosso/gen-1/changelog.md' })).toBe(true)
   })
 
+  it('spazi e caratteri di controllo nei percorsi sono negati (il CLI fa trim())', () => {
+    const C = '/home/runner/work/r/r'
+    const no = (nome: string, input: Record<string, unknown>) => expect(permesso(C, nome, input).ok).toBe(false)
+    no('Grep', { pattern: 'extraheader', path: '.git ', output_mode: 'content' })
+    no('Grep', { pattern: 'extraheader', path: '.git\n', output_mode: 'content' })
+    no('Grep', { pattern: 'extraheader', path: '.git\t' })
+    no('Grep', { pattern: 'extraheader', path: '\r.git' })
+    no('Grep', { pattern: 'x', path: ' /home/runner/work/_temp', output_mode: 'content' })
+    no('Grep', { pattern: 'x', path: '.. ', output_mode: 'content' })
+    no('Grep', { pattern: 'x', path: ' ../..' })
+    no('Grep', { pattern: 'x', path: '.git/config ', output_mode: 'content' })
+    no('Grep', { pattern: 'x', file_path: ' /etc/passwd' })
+    no('Glob', { pattern: '*', path: ' /etc' })
+    no('Glob', { pattern: '*', path: '.git ' })
+    no('Glob', { pattern: '/home/runner/work/r/r/.. /*' })
+    no('Glob', { pattern: '/home/runner/work/r/r/.git /*' })
+    no('Glob', { pattern: '\t~/.ssh/*' })
+    no('Glob', { pattern: ' **/*' })
+    no('Read', { file_path: ' /etc/passwd' })
+    no('Read', { file_path: '.git ' })
+    no('Read', { file_path: 'rami/rosso/index.html\u0000' })
+    no('Write', { file_path: ' .ciclo/x' })
+    no(STRUMENTO_VALIDA, { path: '.ciclo/x.html ' })
+  })
+
+  it('nei percorsi solo caratteri ammessi: niente $, %, ~, \\, unicode', () => {
+    for (const path of ['$HOME', '${HOME}/.ssh', '~root', '%USERPROFILE%', '%2e%2e', 'C:\\Windows', 'rami\\..\\..', 'rami/rossò', 'rami/\u2024\u2024', '\uff0e\uff0e', '']) {
+      expect(ok('Grep', { pattern: 'x', path })).toBe(false)
+      expect(ok('Read', { file_path: path })).toBe(false)
+    }
+    expect(ok('Grep', { pattern: 'x', path: '/c/Windows' })).toBe(false)
+    expect(ok('Grep', { pattern: 'x', path: null })).toBe(false)
+    expect(ok('Read', { file_path: 42 })).toBe(false)
+    expect(ok('Glob', { pattern: '$HOME/*' })).toBe(false)
+    expect(ok('Glob', { pattern: 'a/**/..' })).toBe(false)
+    expect(ok('Glob', { pattern: '**/.git' })).toBe(false)
+    expect(ok('Glob', { pattern: 'lineage/{x,.git}/*' })).toBe(false)
+    expect(ok('Glob', { pattern: '*', notebook_path: '/etc/x.ipynb' })).toBe(false)
+  })
+
+  it('i percorsi ordinari passano ancora', () => {
+    expect(ok('Read', { file_path: 'rami/rosso/index.html' })).toBe(true)
+    expect(ok('Read', { file_path: 'lineage/x/gen-1/changelog.md' })).toBe(true)
+    expect(ok('Read', { file_path: './engine/CONTRATTO-SEME.md' })).toBe(true)
+    expect(ok('Write', { file_path: '.ciclo/notte-1/x/proposta.html' })).toBe(true)
+    expect(ok('Edit', { file_path: '/progetto/.ciclo/notte-1/x/proposta.html' })).toBe(true)
+    expect(ok(STRUMENTO_VALIDA, { path: '.ciclo/notte-1/x/proposta.html' })).toBe(true)
+    expect(ok('Glob', { pattern: 'lineage/**/changelog.md' })).toBe(true)
+    expect(ok('Glob', { pattern: 'rami/*/index.html', path: 'rami' })).toBe(true)
+    expect(ok('Glob', { pattern: 'lineage/{rosso,viola}/gen-[0-9]/*.md' })).toBe(true)
+    expect(ok('Grep', { pattern: 'x', path: 'engine' })).toBe(true)
+    expect(ok('Grep', { pattern: 'nome con spazi e $simboli ~', path: 'engine', output_mode: 'content' })).toBe(true)
+  })
+
   it('valida_seme solo su file dentro .ciclo/ (mai .git)', () => {
     expect(ok(STRUMENTO_VALIDA, { path: '.ciclo/notte-1/rosso/proposta.html' })).toBe(true)
     expect(ok(STRUMENTO_VALIDA, { path: '/progetto/.ciclo/notte-1/rosso/figlio.html' })).toBe(true)
