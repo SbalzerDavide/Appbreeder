@@ -21,9 +21,12 @@ export class ErroreDocumenti extends Error {
   }
 }
 
-export type Limiti = { maxDocumenti?: number; maxByte?: number }
+export type Limiti = { maxDocumenti?: number; maxByte?: number; maxCollezioni?: number }
 const MAX_DOCUMENTI = 10_000
 const MAX_BYTE = 16_384
+const MAX_COLLEZIONI = 100
+// aggiorna è un compare-and-swap su `dati`: in caso di scrittura concorrente rilegge e riprova.
+const MAX_TENTATIVI_AGGIORNA = 20
 const LIMITE_DEFAULT = 100
 const LIMITE_MAX = 500
 
@@ -80,12 +83,18 @@ async function leggiRiga(db: Client, k: Chiave): Promise<Riga | null> {
   return (r.rows[0] as unknown as Riga) ?? null
 }
 
-async function assicuraSpazio(db: Client, ramo: string, collezione: string, limiti?: Limiti): Promise<void> {
-  const r = await db.execute({
-    sql: 'SELECT COUNT(*) AS n FROM documenti WHERE ramo = ? AND collezione = ?',
-    args: [ramo, collezione],
-  })
-  if (Number(r.rows[0].n) >= (limiti?.maxDocumenti ?? MAX_DOCUMENTI)) throw new ErroreDocumenti('pieno')
+// Condizione SQL di spazio per l'inserimento di un documento NUOVO: la collezione ha
+// meno di maxDocumenti documenti e, se la collezione è nuova, il ramo ha meno di
+// maxCollezioni collezioni distinte. Valutata nello stesso statement dell'INSERT, quindi
+// il limite non viene superato neanche con scritture concorrenti.
+// Argomenti: ramo, collezione, maxDocumenti, ramo, collezione, ramo, maxCollezioni.
+const SPAZIO_LIBERO = `(SELECT COUNT(*) FROM documenti WHERE ramo = ? AND collezione = ?) < ?
+  AND (EXISTS (SELECT 1 FROM documenti WHERE ramo = ? AND collezione = ?)
+       OR (SELECT COUNT(DISTINCT collezione) FROM documenti WHERE ramo = ?) < ?)`
+
+function argsSpazio(ramo: string, collezione: string, limiti?: Limiti): (string | number)[] {
+  return [ramo, collezione, limiti?.maxDocumenti ?? MAX_DOCUMENTI,
+    ramo, collezione, ramo, limiti?.maxCollezioni ?? MAX_COLLEZIONI]
 }
 
 export async function creaDocumento(db: Client, p: {
@@ -95,16 +104,19 @@ export async function creaDocumento(db: Client, p: {
   const id = p.id ?? newId()
   valida(RE_ID, id, 'id')
   const json = serializza(p.dati, p.limiti)
-  await assicuraSpazio(db, p.ramo, p.collezione, p.limiti)
+  let r
   try {
-    await db.execute({
-      sql: `INSERT INTO documenti (ramo, collezione, id, dati, autore_utente, creato_a) VALUES (?, ?, ?, ?, ?, ${CREATO_A})`,
-      args: [p.ramo, p.collezione, id, json, p.userId, Date.now(), p.ramo, p.collezione],
+    r = await db.execute({
+      sql: `INSERT INTO documenti (ramo, collezione, id, dati, autore_utente, creato_a)
+            SELECT ?, ?, ?, ?, ?, ${CREATO_A} WHERE ${SPAZIO_LIBERO}`,
+      args: [p.ramo, p.collezione, id, json, p.userId, Date.now(), p.ramo, p.collezione,
+        ...argsSpazio(p.ramo, p.collezione, p.limiti)],
     })
   } catch (e) {
     if (/UNIQUE|PRIMARY KEY|constraint/i.test(String((e as Error).message))) throw new ErroreDocumenti('esiste')
     throw e
   }
+  if (r.rowsAffected === 0) throw new ErroreDocumenti('pieno')
   return (await leggiDocumento(db, { ramo: p.ramo, collezione: p.collezione, id, userId: p.userId }))!
 }
 
@@ -117,21 +129,35 @@ export async function leggiDocumento(db: Client, p: {
   return r ? inDocumento(r, await autoreOpaco(p.userId)) : null
 }
 
+const pausa = (ms: number) => new Promise<void>(res => setTimeout(res, ms))
+
+// Merge superficiale (l'ultima scrittura vince campo per campo) senza perdere scritture
+// concorrenti: compare-and-swap sul testo di `dati` letto, con nuovo tentativo se nel
+// frattempo qualcun altro ha scritto. Niente json_patch (merge profondo, null cancella)
+// e niente transazioni interattive (SQLITE_BUSY sul client a file).
 export async function aggiornaDocumento(db: Client, p: {
   ramo: string; collezione: string; id: string; userId: string; campi: Record<string, unknown>; limiti?: Limiti
 }): Promise<Documento> {
   valida(RE_COLLEZIONE, p.collezione, 'collezione')
   valida(RE_ID, p.id, 'id')
   serializza(p.campi, p.limiti)
-  const r = await leggiRiga(db, p)
-  if (!r) throw new ErroreDocumenti('non_trovato')
-  const unito = serializza({ ...JSON.parse(String(r.dati)), ...p.campi }, p.limiti)
-  await db.execute({
-    sql: `UPDATE documenti SET dati = ?, modificato_da_utente = ?, modificato_a = ?
-          WHERE ramo = ? AND collezione = ? AND id = ?`,
-    args: [unito, p.userId, Date.now(), p.ramo, p.collezione, p.id],
-  })
-  return (await leggiDocumento(db, p))!
+  for (let tentativo = 0; tentativo < MAX_TENTATIVI_AGGIORNA; tentativo++) {
+    const r = await leggiRiga(db, p)
+    if (!r) throw new ErroreDocumenti('non_trovato')
+    const letto = String(r.dati)
+    const unito = serializza({ ...JSON.parse(letto), ...p.campi }, p.limiti)
+    const u = await db.execute({
+      sql: `UPDATE documenti SET dati = ?, modificato_da_utente = ?, modificato_a = ?
+            WHERE ramo = ? AND collezione = ? AND id = ? AND dati = ?`,
+      args: [unito, p.userId, Date.now(), p.ramo, p.collezione, p.id, letto],
+    })
+    if (u.rowsAffected > 0) return (await leggiDocumento(db, p))!
+    await pausa(Math.random() * Math.min(2 ** tentativo, 20))
+  }
+  throw new Error(
+    `aggiornaDocumento: ${MAX_TENTATIVI_AGGIORNA} tentativi falliti per scritture concorrenti su ` +
+    `${p.ramo}/${p.collezione}/${p.id}`,
+  )
 }
 
 export async function incrementaCampo(db: Client, p: {
@@ -143,24 +169,41 @@ export async function incrementaCampo(db: Client, p: {
   if (typeof p.delta !== 'number' || !Number.isFinite(p.delta)) {
     throw new ErroreDocumenti('non_valido', 'delta non valido')
   }
-  if (!(await leggiRiga(db, p))) await assicuraSpazio(db, p.ramo, p.collezione, p.limiti)
   const ora = Date.now()
   const iniziale = serializza({ [p.campo]: p.delta }, p.limiti)
-  const nuovo = `json_set(dati, '$.' || ?, coalesce(json_extract(dati, '$.' || ?), 0) + ?)`
-  // Un solo statement: il DO UPDATE si applica solo se il risultato resta nel limite.
+  const percorso = `'$.' || ?`
+  const nuovo = `json_set(dati, ${percorso}, coalesce(json_extract(dati, ${percorso}), 0) + ?)`
+  // Un solo statement, atomico. L'INSERT parte solo se il documento esiste già (→ conflitto
+  // → DO UPDATE) o se c'è spazio per uno nuovo; il DO UPDATE si applica solo se il campo
+  // è numerico (o assente/null) e se il risultato resta nel limite di byte.
   const r = await db.execute({
     sql: `INSERT INTO documenti (ramo, collezione, id, dati, autore_utente, creato_a)
-          VALUES (?, ?, ?, ?, ?, ${CREATO_A})
+          SELECT ?, ?, ?, ?, ?, ${CREATO_A}
+          WHERE EXISTS (SELECT 1 FROM documenti WHERE ramo = ? AND collezione = ? AND id = ?)
+             OR (${SPAZIO_LIBERO})
           ON CONFLICT(ramo, collezione, id) DO UPDATE SET
             dati = ${nuovo},
             modificato_da_utente = ?, modificato_a = ?
-          WHERE length(CAST(${nuovo} AS BLOB)) <= ?`,
+          WHERE coalesce(json_type(dati, ${percorso}), 'null') IN ('integer', 'real', 'null')
+            AND length(CAST(${nuovo} AS BLOB)) <= ?`,
     args: [p.ramo, p.collezione, p.id, iniziale, p.userId,
       ora, p.ramo, p.collezione,
+      p.ramo, p.collezione, p.id,
+      ...argsSpazio(p.ramo, p.collezione, p.limiti),
       p.campo, p.campo, p.delta, p.userId, ora,
+      p.campo,
       p.campo, p.campo, p.delta, p.limiti?.maxByte ?? MAX_BYTE],
   })
-  if (r.rowsAffected === 0) throw new ErroreDocumenti('troppo_grande')
+  if (r.rowsAffected === 0) {
+    // Nessuna riga toccata: si distingue la causa rileggendo (solo per il codice d'errore).
+    const riga = await leggiRiga(db, p)
+    if (!riga) throw new ErroreDocumenti('pieno')
+    const valore = (JSON.parse(String(riga.dati)) as Record<string, unknown>)[p.campo]
+    if (valore !== undefined && valore !== null && typeof valore !== 'number') {
+      throw new ErroreDocumenti('non_valido', `il campo ${p.campo} non è un numero`)
+    }
+    throw new ErroreDocumenti('troppo_grande')
+  }
   return (await leggiDocumento(db, p))!
 }
 

@@ -128,6 +128,57 @@ describe('documenti', () => {
     expect(await leggiDocumento(client, { ...base, id: 'nuovo', userId: 'u' })).toBeNull()
   })
 
+  it('aggiorna e incrementa concorrenti sullo stesso documento non perdono scritture', async () => {
+    await creaDocumento(client, { ...base, userId: 'u', dati: { n: 0 }, id: 'cas' })
+    const k = { ...base, id: 'cas', userId: 'u' }
+    await Promise.all([
+      ...Array.from({ length: 30 }, () => incrementaCampo(client, { ...k, campo: 'n', delta: 1 })),
+      ...Array.from({ length: 30 }, (_, i) => aggiornaDocumento(client, { ...k, campi: { [`f${i}`]: i } })),
+    ])
+    const dati = (await leggiDocumento(client, k))!.dati
+    expect(dati.n).toBe(30)
+    for (let i = 0; i < 30; i++) expect(dati[`f${i}`]).toBe(i)
+  })
+
+  it('aggiorna resta un merge superficiale: null sovrascrive, gli oggetti si sostituiscono', async () => {
+    await creaDocumento(client, { ...base, userId: 'u', dati: { a: { x: 1, y: 2 }, b: 1 }, id: 's' })
+    const r = await aggiornaDocumento(client, { ...base, id: 's', userId: 'u', campi: { a: { x: 3 }, b: null } })
+    expect(r.dati).toEqual({ a: { x: 3 }, b: null })
+  })
+
+  it('incrementa su un campo non numerico → non_valido e il documento resta intatto', async () => {
+    await creaDocumento(client, { ...base, userId: 'u', dati: { s: 'abc', o: { q: 1 }, z: null }, id: 't' })
+    const k = { ...base, id: 't', userId: 'u' }
+    expect(await codice(incrementaCampo(client, { ...k, campo: 's', delta: 1 }))).toBe('non_valido')
+    expect(await codice(incrementaCampo(client, { ...k, campo: 'o', delta: 1 }))).toBe('non_valido')
+    expect((await leggiDocumento(client, k))?.dati).toEqual({ s: 'abc', o: { q: 1 }, z: null })
+    // null e campo assente partono da 0
+    expect((await incrementaCampo(client, { ...k, campo: 'z', delta: 2 })).dati.z).toBe(2)
+    expect((await incrementaCampo(client, { ...k, campo: 'nuovo', delta: 0.5 })).dati.nuovo).toBe(0.5)
+  })
+
+  it('limite di documenti non superato con creazioni concorrenti; incrementa su esistente in collezione piena', async () => {
+    const lim = { limiti: { maxDocumenti: 5 } }
+    await incrementaCampo(client, { ...base, id: 'cont', userId: 'u', campo: 'n', delta: 1, ...lim })
+    const esiti = await Promise.all(Array.from({ length: 20 }, () =>
+      codice(creaDocumento(client, { ...base, userId: 'u', dati: {}, ...lim }))))
+    expect(esiti.filter(e => e === undefined)).toHaveLength(4)
+    expect(esiti.filter(e => e === 'pieno')).toHaveLength(16)
+    expect(await elencaDocumenti(client, { ...base, userId: 'u' })).toHaveLength(5)
+    expect((await incrementaCampo(client, { ...base, id: 'cont', userId: 'u', campo: 'n', delta: 1, ...lim })).dati.n).toBe(2)
+  })
+
+  it('limite di collezioni per ramo: nuova collezione oltre il limite → pieno', async () => {
+    const lim = { limiti: { maxCollezioni: 2 } }
+    await creaDocumento(client, { ...base, collezione: 'c1', userId: 'u', dati: {}, ...lim })
+    await incrementaCampo(client, { ...base, collezione: 'c2', id: 'x', userId: 'u', campo: 'n', delta: 1, ...lim })
+    expect(await codice(creaDocumento(client, { ...base, collezione: 'c3', userId: 'u', dati: {}, ...lim }))).toBe('pieno')
+    expect(await codice(incrementaCampo(client, { ...base, collezione: 'c3', id: 'x', userId: 'u', campo: 'n', delta: 1, ...lim }))).toBe('pieno')
+    // collezioni esistenti continuano ad accettare documenti; altri rami non sono toccati
+    await creaDocumento(client, { ...base, collezione: 'c1', userId: 'u', dati: {}, ...lim })
+    await creaDocumento(client, { ramo: 'b', collezione: 'c3', userId: 'u', dati: {}, ...lim })
+  })
+
   it('creato_a strettamente crescente: paginazione con dopo vede ogni documento una volta', async () => {
     const ids: string[] = []
     for (let i = 0; i < 12; i++) ids.push((await creaDocumento(client, { ...base, userId: 'u', dati: { i } })).id)
