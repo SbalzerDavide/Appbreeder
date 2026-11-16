@@ -82,6 +82,43 @@ describe('permesso', () => {
     }
     expect(ok('Glob', { pattern: '**/*.md' })).toBe(true)
     expect(ok('Glob', { pattern: '*', path: 'lineage' })).toBe(true)
+    // Solo segmenti interi: nomi che somigliano a .git o .env vanno bene.
+    for (const pattern of ['.github/**', '**/.gitignore', '*.environment.ts', 'docs/.gitkeep']) {
+      expect(ok('Glob', { pattern })).toBe(true)
+    }
+    // Un segmento che inizia con .env resta negato.
+    expect(ok('Glob', { pattern: 'src/.envrc' })).toBe(false)
+  })
+
+  it('niente percorsi con ~ (il CLI li espande nella home), per ogni strumento', () => {
+    expect(ok('Grep', { pattern: 'extraheader', path: '~' })).toBe(false)
+    expect(ok('Grep', { pattern: 'extraheader', path: '~/work/_temp', output_mode: 'content' })).toBe(false)
+    expect(ok('Grep', { pattern: 'x', path: '~/..' })).toBe(false)
+    expect(ok('Glob', { pattern: '*', path: '~/.ssh' })).toBe(false)
+    expect(ok('Glob', { pattern: '~/.ssh/*' })).toBe(false)
+    expect(ok('Read', { file_path: '~/.git-credentials' })).toBe(false)
+    expect(ok('Read', { file_path: '~' })).toBe(false)
+    expect(ok('Write', { file_path: '~/.ciclo/x' })).toBe(false)
+    expect(ok(STRUMENTO_VALIDA, { path: '~/x.html' })).toBe(false)
+    // Il testo cercato da Grep può iniziare con ~.
+    expect(ok('Grep', { pattern: '~utente' })).toBe(true)
+  })
+
+  it('Glob: uno schema assoluto deve stare nel progetto; mai «..»', () => {
+    expect(ok('Glob', { pattern: '/home/runner/work/_temp/*' })).toBe(false)
+    expect(ok('Glob', { pattern: '/**/*' })).toBe(false)
+    expect(ok('Glob', { pattern: '/progetto/lineage/**/*.md' })).toBe(true)
+    expect(ok('Glob', { pattern: '../*' })).toBe(false)
+    expect(ok('Glob', { pattern: '**/../../*' })).toBe(false)
+    expect(ok('Glob', { pattern: 'lineage/{rosso,..}/*' })).toBe(false)
+    expect(ok('Glob', { pattern: '' })).toBe(false)
+  })
+
+  it('Grep con file_path: controllato come path', () => {
+    expect(ok('Grep', { pattern: 'x', file_path: '.git/config' })).toBe(false)
+    expect(ok('Grep', { pattern: 'x', file_path: '/etc/passwd' })).toBe(false)
+    expect(ok('Grep', { pattern: 'x', file_path: '.env' })).toBe(false)
+    expect(ok('Grep', { pattern: 'x', file_path: 'lineage/rosso/gen-1/changelog.md' })).toBe(true)
   })
 
   it('valida_seme solo su file dentro .ciclo/ (mai .git)', () => {

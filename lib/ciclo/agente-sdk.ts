@@ -44,11 +44,23 @@ function inGit(cwd: string, file: string): boolean {
   return path.relative(cwd, file).split(/[\\/]/).some((seg) => seg.toLowerCase() === '.git')
 }
 
+/** Un segmento di percorso (o un'alternativa di `{a,b}` in uno schema) che è `.git` o un `.env*`. */
+function segmentoSegreto(seg: string): boolean {
+  const s = seg.toLowerCase()
+  return s === '.git' || s.startsWith('.env')
+}
+
 /** Le regole degli strumenti: lettura nel progetto (mai `.env*`), scrittura solo in `.ciclo/`. */
 export function permesso(cwd: string, nome: string, input: Record<string, unknown>): { ok: true } | { ok: false; motivo: string } {
   const no = (motivo: string) => ({ ok: false as const, motivo })
   const percorso = (v: unknown) => (typeof v === 'string' && v !== '' ? path.resolve(cwd, v) : null)
   const segreto = (f: string) => /^\.env/i.test(path.basename(f)) || inGit(cwd, f)
+  // Il CLI espande `~` e `~/...` nella home: per `path.resolve` sarebbero dentro il progetto.
+  for (const campo of ['path', 'file_path', 'pattern'] as const) {
+    if (campo === 'pattern' && nome !== 'Glob') continue // il `pattern` di Grep è il testo cercato
+    const v = input[campo]
+    if (typeof v === 'string' && v.trimStart().startsWith('~')) return no('Niente percorsi con ~: usa percorsi dentro il progetto.')
+  }
   switch (nome) {
     case STRUMENTO_RISPOSTA:
       return { ok: true }
@@ -74,9 +86,21 @@ export function permesso(cwd: string, nome: string, input: Record<string, unknow
       if (nome === 'Grep' && input.glob !== undefined) {
         return no('Con Grep non usare il parametro glob: restringi la ricerca con path.')
       }
-      // Glob elenca solo nomi; basta che lo schema non nomini .git o .env.
-      if (nome === 'Glob' && typeof input.pattern === 'string' && /\.git|\.env/i.test(input.pattern)) {
-        return no('Glob non cerca dentro .git né i file .env.')
+      // Grep non ha file_path; se arriva, vale come path (difesa in profondità).
+      if (nome === 'Grep' && input.file_path !== undefined) {
+        const g = percorso(input.file_path)
+        if (!g || !dentro(cwd, g)) return no('Puoi cercare solo dentro il progetto.')
+        if (segreto(g)) return no('I file .env e la cartella .git non si leggono.')
+      }
+      if (nome === 'Glob') {
+        // Glob elenca solo nomi: lo schema resta nel progetto (assoluto dentro cwd, mai `..`) e
+        // nessun suo segmento, né alternativa di `{a,b}`, è `.git` o un `.env*`.
+        const schema = input.pattern
+        if (typeof schema !== 'string' || schema === '') return no('Glob vuole uno schema.')
+        const segmenti = schema.split(/[\\/{},]/)
+        if (segmenti.includes('..')) return no('Glob non risale con «..»: resta dentro il progetto.')
+        if (path.isAbsolute(schema) && !dentro(cwd, path.resolve(schema))) return no('Puoi cercare solo dentro il progetto.')
+        if (segmenti.some(segmentoSegreto)) return no('Glob non cerca dentro .git né i file .env.')
       }
       return { ok: true }
     }
