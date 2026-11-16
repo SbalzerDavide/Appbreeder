@@ -135,6 +135,24 @@ describe('estraiFinestra', () => {
     expect(r.rami[1].documenti[0]).toMatchObject({ collezione: 'altro', totale: 1, nuovi: 1 })
   })
 
+  it('documenti creati dalla sonda: fuori da totale, nuovi, campi e ultimi', async () => {
+    await utente('u1'); await utente('hc', 'hc_probe'); await ramo('a')
+    const doc = (id: string, autore: string, dati: object, quando: number) => db.execute({
+      sql: `INSERT INTO documenti (ramo, collezione, id, dati, autore_utente, creato_a) VALUES ('a', 'note', ?, ?, ?, ?)`,
+      args: [id, JSON.stringify(dati), autore, quando],
+    })
+    await doc('vero-vecchio', 'u1', { t: 'x' }, 10)
+    await doc('vero-nuovo', 'u1', { t: 'y' }, 5000)
+    await doc('sonda-1', 'hc', { sonda: 1 }, 5001)
+    await doc('sonda-2', 'hc', { sonda: 2 }, 6000)
+    await db.execute(`INSERT INTO documenti (ramo, collezione, id, dati, autore_utente, creato_a) VALUES ('a', 'solo-sonda', 'z', '{}', 'hc', 5000)`)
+    const r = await estraiFinestra(db, { da: DA, a: A })
+    const d = r.rami[0].documenti
+    expect(d.map((x) => x.collezione)).toEqual(['note'])
+    expect(d[0]).toMatchObject({ totale: 2, nuovi: 1, campi: ['t'] })
+    expect((d[0].ultimi as { id: string }[]).map((x) => x.id)).toEqual(['vero-nuovo', 'vero-vecchio'])
+  })
+
   it('lobby: primo pageview su /b/<id> dopo un pageview su /lobby', async () => {
     await utente('u1'); await ramo('a'); await ramo('b')
     await pv('s1', 'u1', null, 2000); await pv('s1', 'u1', 'a', 2100)
@@ -166,7 +184,20 @@ describe('estraiFinestra', () => {
 describe('finestra', () => {
   it('ultimaFinestra', async () => {
     expect(await ultimaFinestra(db)).toBe(0)
-    await chiudiFinestra(db, { da: 1, a: 5, esecutore: 'locale' })
+    expect(await chiudiFinestra(db, { da: 1, a: 5, esecutore: 'locale' })).toEqual({ chiusa: true })
     expect(await ultimaFinestra(db)).toBe(5)
+  })
+
+  it('estrarre non chiude la finestra', async () => {
+    await estraiFinestra(db, { da: 0, a: 5 })
+    expect(await ultimaFinestra(db)).toBe(0)
+  })
+
+  it('chiudiFinestra è idempotente sulla stessa finestra e rifiuta finestre all\'indietro', async () => {
+    await chiudiFinestra(db, { da: 0, a: 10, esecutore: 'locale' })
+    expect(await chiudiFinestra(db, { da: 0, a: 10, esecutore: 'locale' })).toEqual({ chiusa: false })
+    expect(Number((await db.execute('SELECT COUNT(*) AS n FROM cicli')).rows[0].n)).toBe(1)
+    await expect(chiudiFinestra(db, { da: 0, a: 5, esecutore: 'locale' })).rejects.toThrow(/prima dell'ultima/)
+    await expect(chiudiFinestra(db, { da: 10, a: 5, esecutore: 'locale' })).rejects.toThrow(/non valida/)
   })
 })

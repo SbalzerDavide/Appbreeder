@@ -4,6 +4,7 @@ import type { Client } from '@libsql/client'
 import { dirRami } from '@/lib/kernel/semi/percorsi'
 import { caricaLibrerie } from '@/lib/kernel/semi/librerie'
 import { validaSeme, type Dichiarazione } from '@/lib/kernel/semi/validatore'
+import { SONDA } from './sonda'
 
 export type Demografia = { sex: string; age_band: string; education: string; profession: string }
 
@@ -27,7 +28,6 @@ export type EstrattoRamo = {
 
 export type Estratto = { da: number; a: number; rami: EstrattoRamo[]; lobby: Record<string, number> }
 
-const SONDA = 'hc_probe'
 const SOGLIA_SESSIONI = 3
 const SOGLIA_UTENTI = 2
 const RAGE_CLICK_N = 5
@@ -85,18 +85,20 @@ async function leggiEventi(db: Client, sql: string, args: (string | number)[]): 
 
 const COLONNE = `e.session_id, e.user_id, e.branch_id, e.type, e.selector, e.text, e.path, e.meta, e.client_ts, e.seq, e.created_at`
 const SENZA_SONDA = `e.user_id NOT IN (SELECT id FROM users WHERE nickname = '${SONDA}')`
+/** I documenti creati dalla sonda (health check) non sono memoria del ramo. */
+const DOC_SENZA_SONDA = `autore_utente NOT IN (SELECT id FROM users WHERE nickname = '${SONDA}')`
 
 async function documentiRamo(db: Client, ramo: string, da: number, a: number): Promise<EstrattoRamo['documenti']> {
   const colls = await db.execute({
     sql: `SELECT collezione, COUNT(*) AS totale, SUM(CASE WHEN creato_a > ? AND creato_a <= ? THEN 1 ELSE 0 END) AS nuovi
-          FROM documenti WHERE ramo = ? GROUP BY collezione ORDER BY collezione`,
+          FROM documenti WHERE ramo = ? AND ${DOC_SENZA_SONDA} GROUP BY collezione ORDER BY collezione`,
     args: [da, a, ramo],
   })
   const out: EstrattoRamo['documenti'] = []
   for (const c of colls.rows) {
     const collezione = String(c.collezione)
     const ult = await db.execute({
-      sql: `SELECT id, dati, creato_a FROM documenti WHERE ramo = ? AND collezione = ?
+      sql: `SELECT id, dati, creato_a FROM documenti WHERE ramo = ? AND collezione = ? AND ${DOC_SENZA_SONDA}
             ORDER BY creato_a DESC, id DESC LIMIT ${MAX_ULTIMI}`,
       args: [ramo, collezione],
     })
@@ -169,7 +171,11 @@ function costruisciRamo(
   }
 }
 
-/** Estrae i segnali della finestra (da, a] di telemetria e documenti, rami vivi, sonda esclusa. */
+/**
+ * Estrae i segnali della finestra (da, a] di telemetria e documenti, rami vivi, sonda esclusa.
+ * Non scrive nulla e non chiude la finestra (`chiudiFinestra`, a notte finita). Lo schema deve
+ * esistere (`initSchema`, idempotente: lo chiamano le CLI del ciclo).
+ */
 export async function estraiFinestra(db: Client, { da, a }: { da: number; a: number }): Promise<Estratto> {
   const rami = (await db.execute(`SELECT id, current_generation FROM branches WHERE status = 'alive' ORDER BY id`)).rows
   const demo = new Map<string, Demografia>()

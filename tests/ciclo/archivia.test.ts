@@ -48,6 +48,7 @@ async function evento(branch: string, user: string, quando: number, id = Math.ra
 describe('archivia', () => {
   it('aggiorna lo stato e scrive ARCHIVIATO.md', async () => {
     await ramo('rosso', 0)
+    await ramo('blu', 0)
     await archivia(db, 'rosso', 'Nessun interesse.')
     const r = (await db.execute(`SELECT status, archived_at FROM branches WHERE id = 'rosso'`)).rows[0]
     expect(r.status).toBe('archived')
@@ -56,7 +57,18 @@ describe('archivia', () => {
   })
 
   it('rifiuta un ramo inesistente', async () => {
-    await expect(archivia(db, 'nope', 'x')).rejects.toThrow()
+    await ramo('rosso', 0)
+    await expect(archivia(db, 'nope', 'x')).rejects.toThrow(/non esiste o non è vivo/)
+  })
+
+  it('non archivia mai l\'ultimo ramo vivo', async () => {
+    await ramo('rosso', 0)
+    await ramo('blu', 0)
+    await archivia(db, 'rosso', 'fermo')
+    await expect(archivia(db, 'blu', 'fermo anche lui')).rejects.toThrow(/ultimo ramo vivo/)
+    const r = (await db.execute(`SELECT status FROM branches WHERE id = 'blu'`)).rows[0]
+    expect(r.status).toBe('alive')
+    expect(fs.existsSync(path.join(tmp, 'lineage', 'blu', 'ARCHIVIATO.md'))).toBe(false)
   })
 })
 
@@ -71,5 +83,21 @@ describe('inattivi', () => {
     await db.execute(`UPDATE branches SET status = 'archived' WHERE id = 'archiviato'`)
     const ids = await inattivi(db, { giorni: 7, ora: ORA })
     expect(ids.sort()).toEqual(['muto', 'solosonda', 'vecchioevento'])
+  })
+
+  it('se tutti i rami vivi sono inattivi ne lascia fuori uno: quello con l\'ultimo evento più recente', async () => {
+    const vecchio = ORA - 30 * GIORNO
+    for (const id of ['a', 'b', 'c']) await ramo(id, vecchio)
+    await evento('a', 'u1', ORA - 20 * GIORNO)
+    await evento('b', 'u1', ORA - 10 * GIORNO)
+    await evento('c', 'u2', ORA - GIORNO) // solo la sonda: non conta
+    expect((await inattivi(db, { giorni: 7, ora: ORA })).sort()).toEqual(['a', 'c'])
+  })
+
+  it('senza eventi resta fuori il ramo più giovane; l\'unico ramo vivo non è mai inattivo', async () => {
+    await ramo('vecchio', ORA - 30 * GIORNO)
+    expect(await inattivi(db, { giorni: 7, ora: ORA })).toEqual([])
+    await ramo('giovane', ORA - 20 * GIORNO)
+    expect(await inattivi(db, { giorni: 7, ora: ORA })).toEqual(['vecchio'])
   })
 })
