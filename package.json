@@ -18,7 +18,9 @@
     "semina": "tsx --env-file-if-exists=.env scripts/semina.ts",
     "ciclo:estrai": "tsx --env-file-if-exists=.env scripts/ciclo-estrai.ts",
     "ciclo:applica": "tsx --env-file-if-exists=.env scripts/ciclo-applica.ts",
-    "ciclo:anteprima": "tsx --env-file-if-exists=.env scripts/ciclo-anteprima.ts"
+    "ciclo:anteprima": "tsx --env-file-if-exists=.env scripts/ciclo-anteprima.ts",
+    "ciclo:fork": "tsx --env-file-if-exists=.env scripts/ciclo-fork.ts",
+    "ciclo:archivia": "tsx --env-file-if-exists=.env scripts/ciclo-archivia.ts"
   },
   "dependencies": {
     "next": "^15.1.0",
