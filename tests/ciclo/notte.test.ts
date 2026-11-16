@@ -11,7 +11,7 @@ import { semina } from '@/lib/kernel/semi/semina'
 import { ultimaFinestra } from '@/lib/ciclo/finestra'
 import type { applicaProposta } from '@/lib/ciclo/applica'
 import type { forka } from '@/lib/ciclo/fork'
-import { eseguiNotte, valoriSegreti, type EseguiAgente } from '@/lib/ciclo/notte'
+import { avvisoDigest, eseguiNotte, valoriSegreti, type EseguiAgente } from '@/lib/ciclo/notte'
 
 let db: Client
 let cleanup: () => void
@@ -408,5 +408,24 @@ describe('eseguiNotte', () => {
       expect(conToken.applica).not.toHaveBeenCalled()
       expect(r.esiti).toEqual([{ ramo: 'rosso', esito: 'scartata: contiene un segreto' }])
     })
+  })
+})
+
+describe('avvisoDigest', () => {
+  it('digest fallito: una riga ::warning:: con l\'errore', () => {
+    expect(avvisoDigest({ digest: { errore: 'API 529 overloaded' } })).toBe(
+      '::warning title=Ciclo notturno::Digest della notte fallito, finestra lasciata aperta: API 529 overloaded'
+    )
+  })
+
+  it('codifica %, CR e LF: un errore su più righe resta un solo comando', () => {
+    const r = avvisoDigest({ digest: { errore: 'riga 1\r\n::error::finto\n100%' } })
+    expect(r).toBe('::warning title=Ciclo notturno::Digest della notte fallito, finestra lasciata aperta: riga 1%0D%0A::error::finto%0A100%25')
+    expect(r!.split('\n')).toHaveLength(1)
+  })
+
+  it('digest riuscito o non chiamato: nessun avviso', () => {
+    expect(avvisoDigest({ digest: { riepilogo: 'ok' } })).toBeNull()
+    expect(avvisoDigest({ digest: null })).toBeNull()
   })
 })

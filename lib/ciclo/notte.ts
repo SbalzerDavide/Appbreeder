@@ -130,6 +130,19 @@ export function promptDigest(progetto: string, lavoro: string, giorno: number): 
     'che può scrivere solo dentro .ciclo/. Con Grep non usare il parametro glob; restringi con path.'
 }
 
+/**
+ * Riga di avviso per GitHub Actions (`::warning::`) quando il digest della notte è fallito, o null.
+ * Il runner esce comunque con 0 (la finestra resta aperta e la notte dopo la rilegge): l'avviso
+ * rende visibile il fallimento nel riepilogo del run. Il messaggio è codificato come vuole il
+ * comando (`%`, CR e LF), così non può chiudere la riga né iniettare altri comandi.
+ */
+export function avvisoDigest(esito: Pick<EsitoNotte, 'digest'>): string | null {
+  if (!esito.digest || !('errore' in esito.digest)) return null
+  const testo = `Digest della notte fallito, finestra lasciata aperta: ${esito.digest.errore}`
+  const codificato = testo.replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A')
+  return `::warning title=Ciclo notturno::${codificato}`
+}
+
 function esitoApplica(e: EsitoApplica): string {
   if (e.applicata) return `gen ${e.generazione}`
   return e.causa === 'infrastruttura' ? `infrastruttura: ${e.motivo}` : `scartata: ${e.motivo}`

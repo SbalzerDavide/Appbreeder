@@ -1,6 +1,6 @@
 import { getDb, initSchema } from '../lib/kernel/db'
 import { listAliveBranches } from '../lib/kernel/branches'
-import { eseguiNotte, ripristinaInCorso } from '../lib/ciclo/notte'
+import { avvisoDigest, eseguiNotte, ripristinaInCorso } from '../lib/ciclo/notte'
 import { agenteSdk } from '../lib/ciclo/agente-sdk'
 import { pinSonda } from '../lib/ciclo/sonda'
 
@@ -8,8 +8,9 @@ import { pinSonda } from '../lib/ciclo/sonda'
 // Esecutore cloud: una notte del ciclo nella cartella corrente (radice della repo), con l'agente
 // del digest via Claude Agent SDK. Modello: --modello, poi CLAUDE_MODEL, poi claude-sonnet-5-5.
 // Stampa il riepilogo della notte in JSON ed esce con 0, anche se l'agente fallisce (la finestra
-// resta aperta e la notte dopo la rilegge); con 0 e senza fare nulla se non ci sono rami vivi;
-// con 1 per errori d'uso o guasti (DB, estrazione, chiusura della finestra).
+// resta aperta e la notte dopo la rilegge, e su stderr va un `::warning::` per GitHub Actions);
+// con 0 e senza fare nulla se non ci sono rami vivi; con 1 per errori d'uso o guasti (DB,
+// riconciliazione, estrazione, chiusura della finestra).
 
 const USO = 'Uso: npm run ciclo:notturno -- --base <url> [--modello <m>]'
 const SEGNALI = { SIGINT: 130, SIGTERM: 143, SIGHUP: 129 } as const
@@ -61,6 +62,9 @@ async function main(): Promise<number> {
     progetto: process.cwd(), base: args.base, modello, ora: Date.now(), agente: agenteSdk, invito, pin,
   })
   console.log(JSON.stringify(esito, null, 2))
+  // Su stderr: lo stdout è solo il JSON. GitHub Actions legge i comandi da entrambi.
+  const avviso = avvisoDigest(esito)
+  if (avviso) console.error(avviso)
   return 0
 }
 
