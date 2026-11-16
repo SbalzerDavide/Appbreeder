@@ -369,7 +369,7 @@ describe('eseguiNotte', () => {
     })
 
     it('valori corti e variabili senza nome da segreto non contano', async () => {
-      expect(valoriSegreti(AMBIENTE)).toEqual([SEGRETO, 'davide/experiment-loop'])
+      expect(valoriSegreti(AMBIENTE)).toEqual([SEGRETO])
       expect(valoriSegreti({ API_KEY: 'corto', HOME: '/home/runner/lungo', DB_PASSWORD: '12345678', my_secret: 'abcdefgh' }))
         .toEqual(['12345678', 'abcdefgh'])
       await traffico('rosso', 3)
@@ -380,6 +380,32 @@ describe('eseguiNotte', () => {
       const r = await eseguiNotte(db, o)
       expect(o.applica).toHaveBeenCalledTimes(1)
       expect(r.esiti).toEqual([{ ramo: 'rosso', esito: 'gen 1' }])
+    })
+
+    it('le variabili GITHUB_* non sono segreti; GITHUB_TOKEN sì (TOKEN)', async () => {
+      const TOKEN_GH = 'ghs_abcdefghijklmnopqrstuvwxyz0123'
+      const env = {
+        GITHUB_SERVER_URL: 'https://github.com', GITHUB_REPOSITORY: 'davide/experiment-loop', GITHUB_WORKFLOW: 'ciclo-notturno',
+        GITHUB_TOKEN: TOKEN_GH,
+      }
+      expect(valoriSegreti(env)).toEqual([TOKEN_GH])
+
+      await traffico('rosso', 3)
+      const conLink = opz({ env, agente: agenteFinto((l) => scriviFile(path.join(l, 'rosso'), {
+        'proposta.html': '<html><a href="https://github.com/davide/experiment-loop">codice</a></html>',
+        'changelog.md': 'Link a https://github.com', 'digest.md': 'd',
+      })) })
+      let r = await eseguiNotte(db, conLink)
+      expect(conLink.applica).toHaveBeenCalledTimes(1)
+      expect(r.esiti).toEqual([{ ramo: 'rosso', esito: 'gen 1' }])
+
+      await traffico('rosso', 3, ORA + 500)
+      const conToken = opz({ env, ora: ORA + 1000, agente: agenteFinto((l) => scriviFile(path.join(l, 'rosso'), {
+        'proposta.html': `<html><!-- ${TOKEN_GH} --></html>`, 'changelog.md': 'c', 'digest.md': 'd',
+      })) })
+      r = await eseguiNotte(db, conToken)
+      expect(conToken.applica).not.toHaveBeenCalled()
+      expect(r.esiti).toEqual([{ ramo: 'rosso', esito: 'scartata: contiene un segreto' }])
     })
   })
 })

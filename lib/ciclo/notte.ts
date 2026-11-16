@@ -76,7 +76,9 @@ type VoceDigest = {
  * Nomi di variabili d'ambiente che contengono segreti: non arrivano all'agente (salvo la chiave
  * dell'API, vedi agente-sdk.ts) e il loro valore non deve mai finire in un file pubblicato.
  */
-export const NOME_SEGRETO = /TOKEN|SECRET|KEY|PASSWORD|PIN|TURSO|GITHUB/i
+// Non `GITHUB`: GITHUB_SERVER_URL, GITHUB_REPOSITORY, GITHUB_WORKFLOW... non sono segreti (e
+// `https://github.com` in una proposta è legittimo); GITHUB_TOKEN resta preso da TOKEN.
+export const NOME_SEGRETO = /TOKEN|SECRET|KEY|PASSWORD|PIN|TURSO/i
 const LUNGHEZZA_MINIMA_SEGRETO = 8
 
 /** I valori (almeno 8 caratteri) delle variabili con un nome da segreto. */
