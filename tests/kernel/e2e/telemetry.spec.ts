@@ -28,8 +28,8 @@ test('il seme mostra i suoi elementi e la telemetria arriva nel DB', async ({ pa
     "SELECT DISTINCT type FROM events WHERE branch_id = ? AND type IN ('click','input')",
     [RAMO],
   )).map((r) => r.type)
-  // Il PIN (campo password) non deve mai produrre eventi né comparire come testo.
-  const pin = await interroga("SELECT count(*) AS n FROM events WHERE type = 'input' AND path = '/register' AND text = '1234'")
+  // Niente controllo sul PIN: prima del login /api/telemetry scarta ogni evento (nessuna
+  // sessione); l'esclusione dei campi password è coperta da tests/kernel/cliente.test.ts.
 
   expect(tipi).toContain('click')
   expect(tipi).toContain('input')
@@ -37,5 +37,4 @@ test('il seme mostra i suoi elementi e la telemetria arriva nel DB', async ({ pa
   // insieme alla sua lunghezza in meta.len.
   const lunghezze = righe.map((row) => JSON.parse(row.meta as string).len)
   expect(lunghezze).toContain('qualcosa'.length)
-  expect(Number(pin[0].n)).toBe(0)
 })

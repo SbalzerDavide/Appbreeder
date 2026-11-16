@@ -9,6 +9,13 @@ test('senza invito si finisce sulla pagina invito', async ({ page }) => {
   await expect(page.getByRole('heading', { name: /invito/i })).toBeVisible()
 })
 
+test('gli asset pubblici del kernel si servono anche senza sessione', async ({ request }) => {
+  for (const percorso of ['/kernel/cliente.js', '/kernel/font.css']) {
+    const res = await request.get(percorso, { maxRedirects: 0 })
+    expect(res.status(), percorso).toBe(200)
+  }
+})
+
 test('un cookie di sessione inventato non apre un ramo', async ({ context, page }) => {
   await context.addCookies([{
     name: 'exp_sid',

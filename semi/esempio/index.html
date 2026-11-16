@@ -74,7 +74,7 @@
       if (d.mio) li.className = 'mia'
       lista.appendChild(li)
     })
-    if (documenti.length === 0) dici('Ancora nessuna frase: lascia la prima.')
+    dici(documenti.length === 0 ? 'Ancora nessuna frase: lascia la prima.' : '')
   }
 
   function caricaFrasi() {
@@ -93,14 +93,18 @@
     if (!testo) { campo.focus(); return }
     invia.disabled = true
     ramo.crea('frasi', { testo: testo })
-      .then(function () { campo.value = ''; dici(''); return caricaFrasi() })
-      .catch(function () { dici('Non è andata: riprova tra poco.') })
+      .then(function () {
+        campo.value = ''
+        // La frase è salvata: se fallisce solo la rilettura non si invita a reinviarla.
+        return caricaFrasi().catch(function () { dici('Frase lasciata. La bacheca si aggiornerà al prossimo ritorno.') })
+      }, function () { dici('Non è andata: riprova tra poco.') })
       .then(function () { invia.disabled = false })
   })
 
   saluti.addEventListener('click', function () {
     ramo.incrementa('contatori', 'saluti', 'valore', 1)
-      .then(function (d) { numero.textContent = String(d.dati.valore) })
+      // Le risposte possono arrivare in disordine: il contatore non torna mai indietro.
+      .then(function (d) { numero.textContent = String(Math.max(Number(numero.textContent) || 0, Number(d.dati.valore) || 0)) })
       .catch(function () { dici('Il saluto non è arrivato: riprova.') })
   })
 

@@ -52,7 +52,9 @@ Richiede Node ≥ 22.9 (per il flag `--env-file-if-exists` usato dai comandi).
    Valida di nuovo, sceglie un id libero (un colore: `rosso`, `blu`, …, oppure quello indicato),
    copia la pagina in `rami/<id>/index.html`, crea il ramo alla generazione 0 nel DB e la
    genesi in `lineage/<id>/gen-0/`. Per sostituire un seme già piantato si archivia il ramo e se
-   ne pianta uno nuovo su un altro id.
+   ne pianta uno nuovo su un altro id. Il comando di archiviazione (`npm run ciclo:archivia`)
+   arriva con il piano 2; fino ad allora si archivia a mano nel DB del kernel:
+   `UPDATE branches SET status = 'archived', archived_at = <millisecondi> WHERE id = '<id>';` (cartelle e documenti restano).
 6. **Avvia.**
    ```bash
    npm run dev

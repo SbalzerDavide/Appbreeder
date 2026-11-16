@@ -61,6 +61,7 @@ export async function middleware(req: NextRequest) {
 
 export const config = {
   // Esclusioni in forma directory-safe (es. 'api/'): il prefisso nudo 'api'
-  // escluderebbe anche percorsi come '/apice'.
-  matcher: ['/((?!api/|_next/static/|_next/image|favicon.ico|telemetry/).*)'],
+  // escluderebbe anche percorsi come '/apice'. 'kernel/' sono asset statici pubblici
+  // (cliente.js, font): non devono mai essere rediretti all'invito.
+  matcher: ['/((?!api/|_next/static/|_next/image|favicon.ico|telemetry/|kernel/).*)'],
 }

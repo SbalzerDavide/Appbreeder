@@ -75,18 +75,19 @@ test('uno script esterno non ammesso è bloccato dalla CSP e non esegue', async 
 
   // Il tag è nel DOM, ma il browser non ha scaricato né eseguito lo script: lo vieta script-src.
   const esito = await page.evaluate(() => {
-    const w = window as unknown as { violazioni: string[]; esternoCaricato?: boolean }
-    return { violazioni: w.violazioni, esterno: w.esternoCaricato, scriptPresente: !!document.querySelector('script[src="https://example.com/x.js"]') }
+    const w = window as unknown as { esternoCaricato?: boolean }
+    return { esterno: w.esternoCaricato, scriptPresente: !!document.querySelector('script[src="https://example.com/x.js"]') }
   })
   expect(esito.scriptPresente).toBe(true)
   expect(esito.esterno).toBeUndefined()
-  // Chromium riporta la direttiva effettiva (script-src-elem) o quella di ripiego (script-src).
-  expect(esito.violazioni, JSON.stringify(esito.violazioni)).toEqual(
+  // Chromium riporta la direttiva effettiva (script-src-elem) o quella di ripiego (script-src);
+  // l'evento securitypolicyviolation è asincrono, quindi si attende.
+  await expect.poll(() => page.evaluate(() => (window as unknown as { violazioni: string[] }).violazioni)).toEqual(
     expect.arrayContaining([expect.stringMatching(/^script-src(-elem)? .*example\.com/)])
   )
 })
 
-test('la telemetria registra il testo scritto nel ramo ma non il PIN', async ({ page }) => {
+test('la telemetria registra il testo scritto nel ramo', async ({ page }) => {
   await registraEdEntra(page, 'teltesto')
   await page.getByTestId('esempio-campo').fill('ciao dal test')
   // Uscire dalla pagina svuota la coda della telemetria (pagehide).
@@ -99,7 +100,6 @@ test('la telemetria registra il testo scritto nel ramo ma non il PIN', async ({ 
     )
     return Number(righe[0].n)
   }, { timeout: 10000 }).toBeGreaterThan(0)
-
-  const pin = await interroga("SELECT count(*) AS n FROM events WHERE type = 'input' AND path = '/register' AND text = '1234'")
-  expect(Number(pin[0].n)).toBe(0)
+  // Il PIN non si verifica qui: prima del login /api/telemetry scarta ogni evento (nessuna
+  // sessione), e l'esclusione dei campi password è coperta da tests/kernel/cliente.test.ts.
 })
