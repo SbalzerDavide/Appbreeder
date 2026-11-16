@@ -322,3 +322,51 @@ describe('passaggio della notte tra i job (ciclo-patch.sh)', () => {
     expect(esegui(SCRIPT_PATCH, pubblica, 'applica', patch()).codice).toBe(1)
   })
 })
+
+describe('checkout del workflow (ciclo-notturno.yml)', () => {
+  const yml = fs.readFileSync(path.resolve('.github/workflows/ciclo-notturno.yml'), 'utf8')
+  /** Il testo di un job, dalla sua chiave alla successiva a due spazi. */
+  const job = (nome: string) => {
+    const inizio = yml.indexOf(`\n  ${nome}:\n`)
+    expect(inizio).toBeGreaterThan(-1)
+    const resto = yml.slice(inizio + 1)
+    const fine = resto.slice(1).search(/\n {2}[a-z][\w-]*:\n/)
+    return fine === -1 ? resto : resto.slice(0, fine + 1)
+  }
+  const soloPredefinito = "github.ref == format('refs/heads/{0}', github.event.repository.default_branch)"
+
+  it('mai github.sha: notte prende la punta del branch, pubblica lo SHA esportato da notte', () => {
+    expect(yml).not.toMatch(/\$\{\{[^}]*github\.sha/)
+    const notte = job('notte')
+    expect(notte).toContain('ref: ${{ github.ref }}')
+    expect(notte).toContain('sha: ${{ steps.commit.outputs.sha }}')
+    expect(notte).toMatch(/id: commit\n\s+run: \|\n\s+sha="\$\(git rev-parse HEAD\)"/)
+    const pubblica = job('pubblica')
+    expect(pubblica).toContain('ref: ${{ needs.notte.outputs.sha }}')
+    expect(pubblica).toContain('SHA_NOTTE: ${{ needs.notte.outputs.sha }}')
+  })
+
+  it('entrambi i job solo sul branch predefinito, credenziali mai persistite', () => {
+    expect(yml).not.toContain('ref_type')
+    for (const nome of ['notte', 'pubblica']) {
+      const testo = job(nome)
+      expect(testo).toContain(soloPredefinito)
+      expect(testo).toContain('persist-credentials: false')
+    }
+  })
+
+  it('nessuna espressione ${{ }} dentro i blocchi run', () => {
+    const righe = yml.split('\n')
+    let rientro: number | null = null
+    for (const riga of righe) {
+      const m = /^(\s*)(-\s+)?run: (.*)$/.exec(riga)
+      if (m) {
+        expect(m[3]).not.toContain('${{')
+        rientro = m[1].length + (m[2]?.length ?? 0)
+        continue
+      }
+      if (rientro !== null && riga.trim() !== '' && riga.search(/\S/) <= rientro) rientro = null
+      if (rientro !== null) expect(riga).not.toContain('${{')
+    }
+  })
+})

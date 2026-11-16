@@ -204,6 +204,48 @@ describe('riconcilia', () => {
     }
   })
 
+  it('DB dietro al checkout (lineage con una generazione oltre quella del DB): errore, nessuna cancellazione', async () => {
+    // Scenario della review con il DB indietro: rosso è alla gen 1 nel DB ma il checkout ha già
+    // la gen 2; blu, figlio nato dopo l'ultima finestra, non è nel checkout. Riparare vorrebbe
+    // dire annullare blu e i suoi documenti: invece nessuna scrittura.
+    await db.execute(`INSERT INTO cicli (da, a, esecutore, eseguito_a) VALUES (0, 1000, 'cloud', 1000)`)
+    await ramo('rosso', 1)
+    scrivi(lineage('rosso', 'gen-0', 'index.html'), 'g0')
+    scrivi(lineage('rosso', 'gen-1', 'index.html'), 'g1')
+    scrivi(lineage('rosso', 'gen-2', 'index.html'), 'g2')
+    scrivi(rami('rosso', 'index.html'), 'g2')
+    await ramo('blu', 2, { padre: 'rosso', nato: 1, creato: 1001 })
+    await db.execute(`INSERT INTO documenti (ramo, collezione, id, dati, autore_utente, creato_a) VALUES ('blu','c','1','{}','u',1)`)
+    await expect(riconcilia(db)).rejects.toThrow(/DB dietro al checkout: rosso è alla generazione 1 nel DB ma esiste lineage\/rosso\/gen-2\/index\.html/)
+    expect((await getBranch(db, 'rosso'))?.current_generation).toBe(1)
+    expect(await generazioni('rosso')).toEqual([0, 1])
+    expect((await getBranch(db, 'blu'))?.status).toBe('alive')
+    expect(await generazioni('blu')).toEqual([2])
+    expect(Number((await db.execute(`SELECT COUNT(*) AS n FROM documenti WHERE ramo = 'blu'`)).rows[0].n)).toBe(1)
+    expect(fs.readFileSync(rami('rosso', 'index.html'), 'utf8')).toBe('g2')
+  })
+
+  it('DB dietro su un ramo e avanti su un altro: errore prima di qualunque rollback', async () => {
+    await ramo('rosso', 3)
+    scrivi(lineage('rosso', 'gen-1', 'index.html'), 'g1')
+    scrivi(rami('rosso', 'index.html'), 'g3')
+    await ramo('verde', 0)
+    scrivi(lineage('verde', 'gen-0', 'index.html'), 'v0')
+    scrivi(lineage('verde', 'gen-1', 'index.html'), 'v1')
+    await expect(riconcilia(db)).rejects.toThrow(/DB dietro al checkout: verde/)
+    expect((await getBranch(db, 'rosso'))?.current_generation).toBe(3)
+    expect(await generazioni('rosso')).toEqual([0, 1, 2, 3])
+    expect(fs.readFileSync(rami('rosso', 'index.html'), 'utf8')).toBe('g3')
+  })
+
+  it('una cartella gen-K oltre il DB ma senza index.html non conta come DB dietro', async () => {
+    await ramo('rosso', 1)
+    scrivi(lineage('rosso', 'gen-1', 'index.html'), 'g1')
+    scrivi(lineage('rosso', 'gen-2', 'changelog.md'), 'mezza')
+    scrivi(rami('rosso', 'index.html'), 'g1')
+    expect(await riconcilia(db)).toEqual([])
+  })
+
   it('senza rami vivi non controlla le cartelle', async () => {
     fs.rmSync(rami(), { recursive: true, force: true })
     fs.rmSync(lineage(), { recursive: true, force: true })

@@ -46,6 +46,12 @@ function piuAltaPresente(id: string, max: number): number | null {
  *
  * Con rami vivi, `rami/` e `lineage/` devono esistere: se mancano (checkout sbagliato, RAMI_DIR o
  * LINEAGE_DIR errati) lancia un errore invece di riconciliare contro una cartella vuota.
+ *
+ * Riconcilia solo un DB avanti rispetto al checkout (il caso del push fallito). Se per un ramo vivo
+ * il checkout ha `lineage/<id>/gen-K/index.html` con K maggiore della generazione del DB, il DB è
+ * indietro: DB ripristinato da un backup o sbagliato, oppure checkout più recente di quello che il
+ * DB ha visto, o una cartella orfana di una registrazione interrotta. Non lo ripara: lancia un
+ * errore prima di qualunque scrittura, per tutti i rami.
  */
 export async function riconcilia(db: Client): Promise<AzioneRiconcilia[]> {
   const azioni: AzioneRiconcilia[] = []
@@ -54,6 +60,22 @@ export async function riconcilia(db: Client): Promise<AzioneRiconcilia[]> {
   for (const dir of [dirRami(), dirLineage()]) {
     if (!fs.existsSync(dir)) throw new Error(`Cartella mancante: ${dir}. Riconciliazione impossibile con rami vivi nel DB.`)
   }
+  const dietro: string[] = []
+  for (const ramo of vivi) {
+    if (!idValido(ramo.id)) continue
+    const K = piuAltaPresente(ramo.id, Infinity)
+    if (K !== null && K > ramo.current_generation) {
+      dietro.push(`${ramo.id} è alla generazione ${ramo.current_generation} nel DB ma esiste ${path.join('lineage', ramo.id, `gen-${K}`, 'index.html')}`)
+    }
+  }
+  if (dietro.length) {
+    throw new Error(
+      `DB dietro al checkout: ${dietro.join('; ')}. Il DB non corrisponde a questo checkout (DB ` +
+      'ripristinato o sbagliato, oppure cartella orfana di una registrazione interrotta): nessuna ' +
+      'modifica fatta, va verificato a mano.'
+    )
+  }
+
   const ultima = await ultimaFinestra(db)
   for (const ramo of vivi) {
     const id = ramo.id

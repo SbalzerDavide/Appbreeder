@@ -9,6 +9,12 @@
 # - `pubblica` (contents: write, nessun altro segreto): checkout pulita dello stesso commit, applica
 #   la patch, ripete il gate, committa e spinge. Parte solo se `notte` è riuscito con modifiche.
 #
+# Checkout: `notte` prende la punta del branch all'avvio del job, non `github.sha` (fissato quando
+# il run è stato creato). Un avvio manuale accodato dietro al cron dalla `concurrency`, o un
+# «Re-run all jobs» di un run vecchio, lavorerebbe altrimenti su un checkout vecchio, e la
+# riconciliazione cancellerebbe dal DB generazioni già pubblicate. `pubblica` prende lo SHA esatto
+# che `notte` ha usato (output `sha`). Gira solo sul branch predefinito.
+#
 # Segreti: ANTHROPIC_API_KEY, TURSO_KERNEL_URL, TURSO_KERNEL_TOKEN, SESSION_SECRET, INVITE_CODE,
 # SONDA_PIN. Variabili: CLAUDE_MODEL (default claude-sonnet-5-5), CICLO_BUDGET_USD (default 5).
 # Ogni passo riceve solo i segreti che gli servono.
@@ -35,19 +41,31 @@ defaults:
 
 jobs:
   notte:
-    # Solo su un branch (un avvio manuale su un tag non deve pubblicare nulla).
-    if: github.ref_type == 'branch'
+    # Solo sul branch predefinito: un avvio manuale da un altro branch o da un tag lavorerebbe su
+    # una lineage diversa da quella del DB di produzione. Il cron gira sempre sul branch predefinito
+    # (e il payload di `schedule` non ha `repository`, quindi non si può confrontare).
+    if: github.event_name == 'schedule' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
       contents: read
     outputs:
       modifiche: ${{ steps.esporta.outputs.modifiche }}
+      sha: ${{ steps.commit.outputs.sha }}
     steps:
+      # La punta del branch adesso, non `github.sha` (vedi l'intestazione).
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.ref }}
           persist-credentials: false
+
+      - name: Commit della notte
+        id: commit
+        run: |
+          sha="$(git rev-parse HEAD)"
+          echo "Notte sul commit $sha."
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
 
       - name: Node 22
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -167,7 +185,9 @@ jobs:
   pubblica:
     needs: notte
     # Senza funzioni di stato nell'if vale anche success(): solo se `notte` è riuscito.
-    if: github.ref_type == 'branch' && needs.notte.outputs.modifiche == 'true'
+    if: >-
+      (github.event_name == 'schedule' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
+      && needs.notte.outputs.modifiche == 'true' && needs.notte.outputs.sha != ''
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -177,8 +197,19 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # Lo stesso commit su cui ha lavorato `notte`, così la patch si applica senza sorprese.
-          ref: ${{ github.sha }}
+          ref: ${{ needs.notte.outputs.sha }}
           persist-credentials: false
+
+      # La checkout deve essere davvero quel commit: un ref vuoto o sbagliato non arriva al push.
+      - name: Verifica del commit
+        env:
+          SHA_NOTTE: ${{ needs.notte.outputs.sha }}
+        run: |
+          attuale="$(git rev-parse HEAD)"
+          if [ "$attuale" != "$SHA_NOTTE" ]; then
+            echo "Checkout su $attuale, ma la notte ha lavorato su $SHA_NOTTE." >&2
+            exit 1
+          fi
 
       - name: Artefatto della notte
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
