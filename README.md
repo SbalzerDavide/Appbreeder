@@ -82,6 +82,28 @@ Actions con utenti reali (sezione «Ciclo in cloud»). Il design complessivo è 
 - La lista delle librerie si estende solo modificando `engine/librerie-ammesse.json` (URL esatto
   con versione fissata e hash SRI): il validatore e la CSP la leggono da lì.
 
+## Ciclo in locale
+
+In locale la notte la fa la skill di Claude Code `simula-giorni`
+(`.claude/skills/simula-giorni/SKILL.md`): simula giorni di attività di 10 utenti finti sui rami
+vivi e ogni notte fa girare il ciclo. Si lancia da Claude Code con
+`/simula-giorni <giorni> [solo-utenti]`, ad esempio `/simula-giorni 3`.
+
+**Prerequisiti:** Claude Code con lo strumento Workflow; Chromium di Playwright
+(`npx playwright install chromium`); `npm run db:init`; un seme piantato; l'app servita in
+produzione con `npm run build && npm start` (non `next dev`); la registrazione una tantum degli
+utenti finti descritta in SKILL.md. Non serve `ANTHROPIC_API_KEY`: gli agenti girano dentro
+Claude Code.
+
+Lo stato e gli estratti stanno in `.sim-utenti/` e `.ciclo/` (entrambe gitignorate); le nuove
+generazioni finiscono in `rami/` e `lineage/`, che committi quando vuoi.
+
+Per una notte a mano, i comandi deterministici sono `npm run ciclo:estrai`, `ciclo:applica`,
+`ciclo:fork`, `ciclo:archivia`, `ciclo:chiudi`, `ciclo:anteprima` e `ciclo:integrita`. Anche
+`npm run ciclo:notturno -- --base http://localhost:3000` funziona in locale, con una vera
+`ANTHROPIC_API_KEY`: è lo stesso runner del cloud. Ma un esperimento usa un solo esecutore.
+Dettagli in SKILL.md.
+
 ## Ciclo in cloud
 
 Il workflow `.github/workflows/ciclo-notturno.yml` esegue ogni notte (cron `0 3 * * *`, o a mano
@@ -112,7 +134,9 @@ generazioni sul branch.
    aver abilitato, lancia una volta a mano «Ciclo notturno» con `workflow_dispatch` per
    verificare che tutto funzioni.
 6. **Protezione del branch.** Se il branch predefinito è protetto, il push del bot viene
-   rifiutato: consenti `github-actions` (o aggiungilo come bypass in un ruleset).
+   rifiutato (il `GITHUB_TOKEN` non entra nella lista di consentiti della protezione classica):
+   aggiungi `github-actions` come bypass in un ruleset, oppure usa un branch non protetto o un
+   token dedicato.
 
 **Un esperimento gira o in locale o in cloud, mai entrambi**: tutti e due scrivono nello stesso
 DB e nelle stesse cartelle `rami/` e `lineage/`, e i due esecutori si pesterebbero a vicenda.
