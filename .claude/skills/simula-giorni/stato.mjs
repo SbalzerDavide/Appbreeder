@@ -10,7 +10,9 @@
 //     → { day, archiviare, branchLastActive }
 //     Registra la notte <giorno>: day = <giorno>; branchLastActive[id] = <giorno> per ogni ramo
 //     del riepilogo con sessioni > 0, e per i rami visti per la prima volta; `archiviare` elenca
-//     i rami del riepilogo fermi da almeno <soglia> giorni virtuali (default 7).
+//     i rami del riepilogo fermi da almeno <soglia> giorni virtuali (default 7), mai tutti: se lo
+//     sarebbero tutti, resta fuori quello attivo più di recente (l'ultimo ramo vivo non si
+//     archivia; ciclo:archivia lo rifiuterebbe comunque).
 import fs from 'node:fs'
 import path from 'node:path'
 
@@ -49,6 +51,13 @@ if (comando === 'leggi') {
   for (const r of riepilogo.rami ?? []) {
     if (r.sessioni > 0 || ultimo[r.id] === undefined) ultimo[r.id] = giorno
     if (giorno - ultimo[r.id] >= soglia) archiviare.push(r.id)
+  }
+  const rami = riepilogo.rami ?? []
+  if (archiviare.length > 0 && archiviare.length === rami.length) {
+    // A parità di ultimo giorno attivo resta l'ultimo del riepilogo.
+    let resta = archiviare[0]
+    for (const id of archiviare) if (ultimo[id] >= ultimo[resta]) resta = id
+    archiviare.splice(archiviare.indexOf(resta), 1)
   }
   const nuovo = { day: giorno, branchLastActive: ultimo }
   fs.mkdirSync(simDir, { recursive: true })

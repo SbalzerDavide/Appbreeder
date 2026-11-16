@@ -223,6 +223,16 @@ DB nuovo; nessuna migrazione dal vecchio.
 4. **Registro**: `lineage/<id>/gen-N/` con digest, changelog, `index.html`, screenshot; riga in
    `generations`.
 
+**Ordine di una notte** (contratto comune ai due esecutori): archiviazione dei rami inattivi (mai
+l'ultimo vivo) → estrazione della finestra (che non la chiude) → digest e proposte, tra una
+fotografia e una verifica d'integrità del progetto (l'agente scrive solo in `.ciclo/`; il resto
+torna com'era) → per ramo applicazione e fork → chiusura della finestra in `cicli`. Una notte
+interrotta prima della chiusura lascia la finestra aperta e la notte dopo la rilegge. Prima di
+provare una proposta, il file vivo `rami/<id>/index.html` viene riallineato alla generazione
+registrata in `lineage/<id>/gen-N/` se differisce. Le notti senza generazione lasciano comunque
+memoria in `lineage/<id>/`: `scartate/` (proposte rifiutate), `notti/` (guasti d'infrastruttura),
+`fork-annullati/` (nel padre).
+
 ### 7.3 Fork
 
 1. Il digest chiede il fork indicando la divergenza osservata **e il segmento** che si stacca

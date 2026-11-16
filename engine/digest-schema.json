@@ -1,0 +1,23 @@
+{
+  "type": "object",
+  "required": ["day", "rami", "riepilogo"],
+  "properties": {
+    "day": { "type": "integer" },
+    "rami": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "sopraSoglia", "proposta", "forkRichiesto", "motivazioneFork", "segmento"],
+        "properties": {
+          "id": { "type": "string" },
+          "sopraSoglia": { "type": "boolean" },
+          "proposta": { "type": "boolean" },
+          "forkRichiesto": { "type": "boolean" },
+          "motivazioneFork": { "type": ["string", "null"] },
+          "segmento": { "type": ["string", "null"] }
+        }
+      }
+    },
+    "riepilogo": { "type": "string" }
+  }
+}

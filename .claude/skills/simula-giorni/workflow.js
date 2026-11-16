@@ -1,6 +1,6 @@
 export const meta = {
   name: 'simula-giorni',
-  description: 'Simula N giorni virtuali di utilizzo e, di notte, il ciclo evolutivo del nucleo (estrai, digest e proposta, applica, fork, archivia)',
+  description: 'Simula N giorni virtuali di utilizzo e, di notte, il ciclo evolutivo del nucleo (estrai, archivia, digest e proposta, applica e fork, chiudi la finestra)',
 }
 
 // args attesi (vedi SKILL.md): { days, mode, projectDir, simDir, baseUrl, inviteCode, modello? }
@@ -83,11 +83,24 @@ function interactionPrompt(day, entries, groupIdx) {
 // I comandi deterministici li lancia un agente esecutore (engine/prompt/esegui.md); la parte
 // creativa (digest e proposta) la fa l'agente di engine/prompt/digest.md. Lo script non legge
 // file: conosce gli esiti solo dal JSON che i comandi stampano.
+//
+// Ordine di una notte (lo stesso contratto vale per l'esecutore cloud):
+//   1. conteggio: `ciclo:estrai` (NON chiude la finestra) e `stato.mjs chiudi` (giorno virtuale);
+//   2. archiviazione dei rami fermi da SOGLIA_ARCHIVIO giorni virtuali (mai l'ultimo vivo); se ne
+//      archivia qualcuno, `ciclo:estrai` di nuovo sulla stessa finestra, così `riepilogo.rami`
+//      li esclude (la regola dei 4 rami del fork resta giusta);
+//   3. digest e proposta, solo se un ramo è sopra soglia, tra `ciclo:integrita istantanea` e
+//      `ciclo:integrita verifica` (l'agente scrive solo in .ciclo/);
+//   4. per ramo: `ciclo:applica`, poi l'eventuale `ciclo:fork`;
+//   5. `ciclo:chiudi`: la finestra si chiude solo a notte finita (o subito, senza rami sopra
+//      soglia). Una notte interrotta prima lascia la finestra aperta: la notte dopo la rilegge.
 
 const STATO = 'node .claude/skills/simula-giorni/stato.mjs'
 
-// Quoting POSIX per argomenti presi dal testo del digest (motivazione del fork).
+// Quoting POSIX per argomenti presi dal testo del digest (segmento del fork).
 function shq(s) { return "'" + String(s).replace(/'/g, "'\\''") + "'" }
+// Una riga sola, corta: COMANDI è un elenco numerato di righe.
+function unaRiga(s) { return String(s).replace(/\s+/g, ' ').trim().slice(0, 200) }
 
 const ESEGUI_SCHEMA = {
   type: 'object',
@@ -97,6 +110,8 @@ const ESEGUI_SCHEMA = {
   },
 }
 
+// Copia letterale di engine/digest-schema.json: uno script Workflow non può importare file.
+// tests/engine/digest-schema.test.ts verifica che le due copie coincidano.
 const DIGEST_SCHEMA = {
   type: 'object',
   required: ['day', 'rami', 'riepilogo'],
@@ -174,100 +189,162 @@ for (let day = 1; day <= DAYS; day++) {
 
   if (MODE === 'solo-utenti') { timeline.push({ giorno: day, action: 'solo-interazioni', utenti: roster.length }); continue }
 
-  // 1. Estrazione della finestra (chiusa in `cicli`) e registrazione del giorno virtuale.
   const giorno = giornoAss + 1
   const dir = '.ciclo/giorno-' + giorno
-  const estrai = 'npm run ciclo:estrai -- --out ' + dir + ' --da auto --chiudi locale'
-  const chiudi = STATO + ' chiudi ' + SIM + ' ' + dir + '/riepilogo.json ' + giorno + ' --soglia ' + SOGLIA_ARCHIVIO
-  const notte = await esegui([estrai, chiudi], 'g' + day + ':estrai', ph)
-  const riep = notte && notte[0]
+  const estrai = (da, a) => 'npm run ciclo:estrai -- --out ' + dir + ' --da ' + da + (a === undefined ? '' : ' --a ' + a)
+  const segna = (ev) => timeline.push(Object.assign({ giorno: day, day: giorno }, ev))
+
+  // 1. Conteggio: estrazione (la finestra resta aperta) e giorno virtuale in state.json.
+  const notte = await esegui([estrai('auto'), STATO + ' chiudi ' + SIM + ' ' + dir + '/riepilogo.json ' + giorno + ' --soglia ' + SOGLIA_ARCHIVIO], 'g' + day + ':estrai', ph)
+  let riep = notte && notte[0]
   const stato = notte && notte[1]
-  if (!riep || !Array.isArray(riep.rami)) {
+  if (!riep || !Array.isArray(riep.rami) || !Number.isFinite(riep.da) || !Number.isFinite(riep.a)) {
     log('Giorno ' + day + ': estrazione fallita, notte saltata — ' + erroreEsecutore(riep, 'ciclo:estrai'))
-    timeline.push({ giorno: day, day: giorno, action: 'estrazione fallita', motivo: erroreEsecutore(riep, 'ciclo:estrai') })
+    segna({ action: 'estrazione fallita', motivo: erroreEsecutore(riep, 'ciclo:estrai') })
     continue
   }
-  if (!stato || !Array.isArray(stato.archiviare)) {
-    log('Giorno ' + day + ': state.json non aggiornato, notte saltata — ' + erroreEsecutore(stato, 'stato.mjs chiudi'))
-    timeline.push({ giorno: day, day: giorno, action: 'stato non aggiornato', motivo: erroreEsecutore(stato, 'stato.mjs chiudi') })
-    continue
-  }
+  // Il giorno virtuale avanza comunque: un guasto di state.json salta solo l'archiviazione.
   giornoAss = giorno
+  const finestra = { da: riep.da, a: riep.a }
+  let archiviare = []
+  if (stato && Array.isArray(stato.archiviare)) archiviare = stato.archiviare
+  else {
+    log('Giorno ' + day + ': state.json non aggiornato, archiviazione saltata — ' + erroreEsecutore(stato, 'stato.mjs chiudi'))
+    segna({ action: 'stato non aggiornato', motivo: erroreEsecutore(stato, 'stato.mjs chiudi') })
+  }
+
+  // 2. Archiviazione, prima del digest: i rami archiviati non contano più per la notte.
+  const archiviati = []
+  if (archiviare.length > 0) {
+    const comandi = archiviare.map(id => 'npm run ciclo:archivia -- ' + id + ' --motivo ' + shq(SOGLIA_ARCHIVIO + ' giorni virtuali senza sessioni'))
+    const res = await esegui(comandi, 'g' + day + ':archivia', ph)
+    archiviare.forEach((id, i) => {
+      const a = res && res[i]
+      const ok = a && Array.isArray(a.archiviati) && a.archiviati.includes(id)
+      if (ok) archiviati.push(id)
+      log('Giorno ' + day + ': ramo ' + id + (ok ? ' archiviato (' + SOGLIA_ARCHIVIO + ' giorni virtuali senza sessioni)' : ' NON archiviato — ' + erroreEsecutore(a, 'ciclo:archivia')))
+      segna(ok ? { branch: id, action: 'archiviato' } : { branch: id, action: 'archiviazione fallita', motivo: erroreEsecutore(a, 'ciclo:archivia') })
+    })
+  }
+
+  const rami = riep.rami.filter(r => !archiviati.includes(r.id))
   const numeri = {}
-  for (const r of riep.rami) numeri[r.id] = { sessioni: r.sessioni, utenti: r.utenti }
+  for (const r of rami) numeri[r.id] = { sessioni: r.sessioni, utenti: r.utenti }
   const salta = (id, motivo) => {
     log('Giorno ' + day + ': ' + id + ' salta il turno (' + numeri[id].sessioni + ' sessioni / ' + numeri[id].utenti + ' utenti)' + (motivo ? ' — ' + motivo : ''))
-    timeline.push(Object.assign({ giorno: day, day: giorno, branch: id, action: 'salta' }, numeri[id], motivo ? { motivo } : {}))
+    segna(Object.assign({ branch: id, action: 'salta' }, numeri[id], motivo ? { motivo } : {}))
   }
-
-  // 2. Nessun ramo sopra soglia: niente digest stanotte.
-  const sopra = riep.rami.filter(r => r.sopraSoglia)
-  if (sopra.length === 0) {
-    for (const r of riep.rami) salta(r.id)
-  } else {
-    // 3. Digest e proposta: l'agente scrive solo in .ciclo/giorno-<N>/<id>/.
-    const dig = await agent(digestPrompt(giorno, dir), { label: 'g' + day + ':digest+proposta', phase: ph, model: 'sonnet', effort: 'high', schema: DIGEST_SCHEMA })
-    if (!dig) {
-      log('Giorno ' + day + ': digest fallito, nessuna proposta stanotte')
-      for (const r of riep.rami) salta(r.id, r.sopraSoglia ? 'digest fallito' : null)
-    } else {
-      log('Giorno ' + day + ': ' + dig.riepilogo)
-      const esiti = {}
-      for (const b of (dig.rami || [])) esiti[b.id] = b
-      for (const r of riep.rami) {
-        const b = esiti[r.id]
-        if (!r.sopraSoglia) { salta(r.id); continue }
-        if (!b || !b.proposta) { salta(r.id, 'sopra soglia ma nessuna proposta valida'); continue }
-
-        // 4. Applicazione (gate, registro) ed eventuale fork, in quest'ordine.
-        const d = dir + '/' + r.id
-        const comandi = ['npm run ciclo:applica -- ' + r.id + ' --proposta ' + d + '/proposta.html --changelog ' + d + '/changelog.md --digest ' + d + '/digest.md --base ' + BASE + ' --modello ' + MODELLO]
-        if (b.forkRichiesto) {
-          const motivazione = (b.motivazioneFork || 'divergenza tra segmenti') + ' — segmento: ' + (b.segmento || 'non indicato')
-          comandi.push('npm run ciclo:fork -- ' + r.id + ' --figlio ' + d + '/figlio.html --changelog ' + d + '/figlio-changelog.md --digest ' + d + '/digest.md --motivazione ' + shq(motivazione) + ' --base ' + BASE + ' --modello ' + MODELLO)
-        }
-        const res = await esegui(comandi, 'g' + day + ':evolvi-' + r.id, ph)
-        const app = res && res[0]
-        const ev = Object.assign({ giorno: day, day: giorno, branch: r.id }, numeri[r.id])
-        if (app && app.applicata === true) {
-          ev.action = 'gen ' + app.generazione
-          log('Giorno ' + day + ': ' + r.id + ' → generazione ' + app.generazione)
-        } else if (app && app.applicata === false) {
-          ev.action = app.causa === 'infrastruttura' ? 'infrastruttura: ' + app.motivo : 'scartata: ' + app.motivo
-          log('Giorno ' + day + ': ' + r.id + ' — ' + ev.action)
-        } else {
-          ev.action = 'infrastruttura: ' + erroreEsecutore(app, 'ciclo:applica')
-          log('Giorno ' + day + ': ' + r.id + ' — ' + ev.action)
-        }
-        if (b.forkRichiesto) {
-          const fk = res && res[1]
-          if (fk && fk.nato === true) {
-            ev.fork = 'fork in ' + fk.figlio
-            log('Giorno ' + day + ': ' + r.id + ' → fork in ' + fk.figlio + ' (gen ' + fk.generazione + ', segmento: ' + (b.segmento || '?') + ')')
-          } else {
-            const motivo = fk && fk.nato === false ? fk.motivo : erroreEsecutore(fk, 'ciclo:fork')
-            ev.fork = 'fork annullato: ' + motivo
-            log('Giorno ' + day + ': ' + r.id + ' — fork annullato: ' + motivo)
-          }
-        }
-        timeline.push(ev)
-      }
+  // 5. Chiusura della finestra, solo a notte finita.
+  const chiudiNotte = async () => {
+    const r = await esegui(['npm run ciclo:chiudi -- --da ' + finestra.da + ' --a ' + finestra.a + ' --esecutore locale'], 'g' + day + ':chiudi', ph)
+    const c = r && r[0]
+    if (!c || typeof c.chiusa !== 'boolean') {
+      log('Giorno ' + day + ': finestra NON chiusa (la prossima notte la rilegge) — ' + erroreEsecutore(c, 'ciclo:chiudi'))
+      segna({ action: 'finestra non chiusa', motivo: erroreEsecutore(c, 'ciclo:chiudi') })
     }
   }
 
-  // 5. Archiviazione su giorni virtuali: rami senza sessioni da SOGLIA_ARCHIVIO giorni.
-  if (stato.archiviare.length > 0) {
-    const comandi = stato.archiviare.map(id => 'npm run ciclo:archivia -- ' + id + ' --motivo ' + shq(SOGLIA_ARCHIVIO + ' giorni virtuali senza sessioni'))
-    const res = await esegui(comandi, 'g' + day + ':archivia', ph)
-    stato.archiviare.forEach((id, i) => {
-      const a = res && res[i]
-      const ok = a && Array.isArray(a.archiviati) && a.archiviati.includes(id)
-      log('Giorno ' + day + ': ramo ' + id + (ok ? ' archiviato (' + SOGLIA_ARCHIVIO + ' giorni virtuali senza sessioni)' : ' NON archiviato — ' + erroreEsecutore(a, 'ciclo:archivia')))
-      timeline.push(ok
-        ? { giorno: day, day: giorno, branch: id, action: 'archiviato' }
-        : { giorno: day, day: giorno, branch: id, action: 'archiviazione fallita', motivo: erroreEsecutore(a, 'ciclo:archivia') })
-    })
+  // Nessun ramo sopra soglia: niente digest, la finestra si chiude subito.
+  if (!rami.some(r => r.sopraSoglia)) {
+    for (const r of rami) salta(r.id)
+    await chiudiNotte()
+    continue
   }
+
+  // 3. Digest e proposta. Prima: estrazione di nuovo sulla stessa finestra se qualcosa è stato
+  // archiviato, e istantanea d'integrità del progetto.
+  const prepara = archiviati.length > 0 ? [estrai(finestra.da, finestra.a)] : []
+  prepara.push('npm run ciclo:integrita -- istantanea')
+  const pr = await esegui(prepara, 'g' + day + ':prepara', ph)
+  if (archiviati.length > 0) {
+    const r2 = pr && pr[0]
+    if (!r2 || !Array.isArray(r2.rami)) {
+      const motivo = 'nuova estrazione dopo l\'archiviazione fallita (finestra lasciata aperta) — ' + erroreEsecutore(r2, 'ciclo:estrai')
+      log('Giorno ' + day + ': ' + motivo)
+      for (const r of rami) salta(r.id, r.sopraSoglia ? motivo : null)
+      continue
+    }
+    riep = r2
+  }
+  const ist = pr && pr[prepara.length - 1]
+  const alberoPrima = ist && typeof ist.albero === 'string' && /^[0-9a-f]{40,64}$/.test(ist.albero) ? ist.albero : null
+  if (!alberoPrima) {
+    log('Giorno ' + day + ': istantanea d\'integrità fallita, il digest gira senza verifica — ' + erroreEsecutore(ist, 'ciclo:integrita'))
+    segna({ action: 'integrita non verificata', motivo: erroreEsecutore(ist, 'ciclo:integrita istantanea') })
+  }
+
+  // L'agente scrive solo in .ciclo/giorno-<N>/<id>/.
+  const dig = await agent(digestPrompt(giorno, dir), { label: 'g' + day + ':digest+proposta', phase: ph, model: 'sonnet', effort: 'high', schema: DIGEST_SCHEMA })
+
+  // Integrità: ogni file cambiato fuori da .ciclo/ durante il digest torna com'era.
+  if (alberoPrima) {
+    const v = await esegui(['npm run ciclo:integrita -- verifica ' + alberoPrima], 'g' + day + ':integrita', ph)
+    const vi = v && v[0]
+    if (vi && Array.isArray(vi.integrita)) {
+      if (vi.integrita.length > 0) {
+        log('Giorno ' + day + ': il digest ha toccato file fuori da .ciclo/, rimessi a posto: ' + vi.integrita.join(', '))
+        segna({ action: 'integrita', integrita: vi.integrita })
+      }
+    } else {
+      log('Giorno ' + day + ': verifica d\'integrità fallita — ' + erroreEsecutore(vi, 'ciclo:integrita verifica'))
+      segna({ action: 'integrita non verificata', motivo: erroreEsecutore(vi, 'ciclo:integrita verifica') })
+    }
+  }
+
+  if (!dig) {
+    log('Giorno ' + day + ': digest fallito, nessuna proposta stanotte (finestra lasciata aperta)')
+    for (const r of rami) salta(r.id, r.sopraSoglia ? 'digest fallito' : null)
+    continue
+  }
+  log('Giorno ' + day + ': ' + dig.riepilogo)
+  const esiti = {}
+  for (const b of (dig.rami || [])) esiti[b.id] = b
+  for (const r of riep.rami) {
+    if (!numeri[r.id]) continue
+    const b = esiti[r.id]
+    if (!r.sopraSoglia) { salta(r.id); continue }
+    if (!b || !b.proposta) { salta(r.id, 'sopra soglia ma nessuna proposta valida'); continue }
+
+    // 4. Applicazione (gate, registro) ed eventuale fork, in quest'ordine.
+    const d = dir + '/' + r.id
+    const comandi = ['npm run ciclo:applica -- ' + r.id + ' --proposta ' + d + '/proposta.html --changelog ' + d + '/changelog.md --digest ' + d + '/digest.md --base ' + BASE + ' --modello ' + MODELLO + ' --giorno ' + giorno]
+    if (b.forkRichiesto) {
+      comandi.push('npm run ciclo:fork -- ' + r.id + ' --figlio ' + d + '/figlio.html --changelog ' + d + '/figlio-changelog.md --digest ' + d + '/digest.md --motivazione-file ' + d + '/motivazione.txt' +
+        (b.segmento ? ' --segmento ' + shq(unaRiga(b.segmento)) : '') + ' --base ' + BASE + ' --modello ' + MODELLO + ' --giorno ' + giorno)
+    }
+    const res = await esegui(comandi, 'g' + day + ':evolvi-' + r.id, ph)
+    const app = res && res[0]
+    const ev = Object.assign({ branch: r.id }, numeri[r.id])
+    if (app && app.applicata === true) {
+      ev.action = 'gen ' + app.generazione
+      log('Giorno ' + day + ': ' + r.id + ' → generazione ' + app.generazione)
+    } else if (app && app.applicata === false) {
+      ev.action = app.causa === 'infrastruttura' ? 'infrastruttura: ' + app.motivo : 'scartata: ' + app.motivo
+      log('Giorno ' + day + ': ' + r.id + ' — ' + ev.action)
+    } else {
+      ev.action = 'infrastruttura: ' + erroreEsecutore(app, 'ciclo:applica')
+      log('Giorno ' + day + ': ' + r.id + ' — ' + ev.action)
+    }
+    if (app && app.ripristinatoDaLineage) {
+      ev.ripristinatoDaLineage = true
+      log('Giorno ' + day + ': ' + r.id + ' — il file vivo non coincideva con la lineage: ripristinato prima del gate')
+    }
+    if (b.forkRichiesto) {
+      const fk = res && res[1]
+      if (fk && fk.nato === true) {
+        ev.fork = 'fork in ' + fk.figlio
+        log('Giorno ' + day + ': ' + r.id + ' → fork in ' + fk.figlio + ' (gen ' + fk.generazione + ', segmento: ' + (b.segmento || '?') + ')')
+      } else {
+        const motivo = fk && fk.nato === false ? fk.motivo
+          : (res && res.length === 1 && !(app && typeof app.applicata === 'boolean')) ? 'non eseguito: ciclo:applica è fallito prima'
+            : erroreEsecutore(fk, 'ciclo:fork')
+        ev.fork = 'fork annullato: ' + motivo
+        log('Giorno ' + day + ': ' + r.id + ' — fork annullato: ' + motivo)
+      }
+    }
+    segna(ev)
+  }
+  await chiudiNotte()
 }
 
 return { mode: MODE, giorniSimulati: DAYS, ultimoGiornoVirtuale: giornoAss, timeline }

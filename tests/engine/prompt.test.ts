@@ -33,11 +33,25 @@ describe('prompt dell\'engine', () => {
     const testo = leggi(file.digest)
     for (const chiave of ['"sopraSoglia"', '"proposta"', '"forkRichiesto"', '"motivazioneFork"', '"segmento"', '"riepilogo"'])
       expect(testo).toContain(chiave)
-    for (const nome of ['proposta.html', 'changelog.md', 'digest.md', 'figlio.html', 'figlio-changelog.md'])
+    for (const nome of ['proposta.html', 'changelog.md', 'digest.md', 'figlio.html', 'figlio-changelog.md', 'motivazione.txt'])
       expect(testo).toContain(nome)
     expect(testo).toContain('npm run valida-seme')
     expect(testo).toContain('engine/CONTRATTO-SEME.md')
     expect(testo).toContain('engine/COSTITUZIONE.md')
+  })
+
+  it('digest.md legge la memoria delle notti non registrate (scartate, notti, fork annullati)', () => {
+    const testo = leggi(file.digest)
+    for (const p of ['lineage/<id>/', 'scartate/<quando>-gen-<N>.md', 'notti/<quando>.md', 'fork-annullati/<quando>.md', 'ORIGINE.md'])
+      expect(testo).toContain(p)
+    expect(testo).not.toContain('-scartata.md')
+    expect(testo).toContain('quando: <ISO>')
+  })
+
+  it('digest.md spiega che una sessione è un cookie che copre più visite', () => {
+    const testo = leggi(file.digest)
+    expect(testo).toContain('Una **sessione** è un cookie di accesso, non una visita')
+    for (const campo of ['`durate`', '`sessioniBrevi`', '`bozze`']) expect(testo).toContain(campo)
   })
 
   it('digest.md mette lobby nella forma di riepilogo.json', () => {
