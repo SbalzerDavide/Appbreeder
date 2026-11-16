@@ -16,7 +16,9 @@
     "db:init": "tsx --env-file-if-exists=.env scripts/init-db.ts",
     "valida-seme": "tsx scripts/valida-seme.ts",
     "semina": "tsx --env-file-if-exists=.env scripts/semina.ts",
-    "ciclo:estrai": "tsx --env-file-if-exists=.env scripts/ciclo-estrai.ts"
+    "ciclo:estrai": "tsx --env-file-if-exists=.env scripts/ciclo-estrai.ts",
+    "ciclo:applica": "tsx --env-file-if-exists=.env scripts/ciclo-applica.ts",
+    "ciclo:anteprima": "tsx --env-file-if-exists=.env scripts/ciclo-anteprima.ts"
   },
   "dependencies": {
     "next": "^15.1.0",

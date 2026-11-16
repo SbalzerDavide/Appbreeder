@@ -1,4 +1,4 @@
-import { describe, it, expect, afterEach } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -41,8 +41,18 @@ describe('idValido', () => {
   })
 })
 
+// Le cartelle vengono dall'ambiente: questi test lo azzerano e poi lo rimettono com'era, così
+// passano anche quando `npm test` gira con RAMI_DIR/LINEAGE_DIR impostate (il gate del ciclo).
+const ENV_ORIGINALE = { RAMI_DIR: process.env.RAMI_DIR, LINEAGE_DIR: process.env.LINEAGE_DIR }
+function ripristinaEnv() {
+  for (const [k, v] of Object.entries(ENV_ORIGINALE)) {
+    if (v === undefined) delete process.env[k]; else process.env[k] = v
+  }
+}
+
 describe('dirRami / dirLineage', () => {
-  afterEach(() => { delete process.env.RAMI_DIR; delete process.env.LINEAGE_DIR })
+  beforeEach(() => { delete process.env.RAMI_DIR; delete process.env.LINEAGE_DIR })
+  afterEach(ripristinaEnv)
   it('default assoluti', () => {
     expect(dirRami()).toBe(path.resolve(process.cwd(), 'rami'))
     expect(dirLineage()).toBe(path.resolve(process.cwd(), 'lineage'))
@@ -54,7 +64,7 @@ describe('dirRami / dirLineage', () => {
 })
 
 describe('leggiSeme', () => {
-  afterEach(() => { delete process.env.RAMI_DIR })
+  afterEach(ripristinaEnv)
   it('legge index.html; invalido o assente -> null', async () => {
     const d = fs.mkdtempSync(path.join(os.tmpdir(), 'rami-'))
     fs.mkdirSync(path.join(d, 'blu'))
