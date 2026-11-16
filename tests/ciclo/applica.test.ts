@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import type { Client } from '@libsql/client'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -9,7 +9,7 @@ import { getBranch } from '@/lib/kernel/branches'
 import { getUserByNickname } from '@/lib/kernel/users'
 import { verifyPin } from '@/lib/kernel/auth'
 import { semina } from '@/lib/kernel/semi/semina'
-import { applicaProposta } from '@/lib/ciclo/applica'
+import { applicaProposta, eseguiNpmTest } from '@/lib/ciclo/applica'
 import { assicuraSonda } from '@/lib/ciclo/sonda'
 import type { controllaSalute } from '@/lib/ciclo/salute'
 
@@ -118,6 +118,7 @@ describe('applicaProposta', () => {
     expect(esito.applicata).toBe(false)
     if (esito.applicata) return
     expect(esito.motivo).toContain('localStorage')
+    expect(esito.causa).toBe('proposta')
     expect(chiamati).toBe(0)
     expect(fs.readFileSync(viva(), 'utf8')).toBe(ORIGINALE)
     await nessunaGenerazione()
@@ -136,6 +137,7 @@ describe('applicaProposta', () => {
     expect(esito.applicata).toBe(false)
     if (esito.applicata) return
     expect(esito.motivo).toMatch(/test/i)
+    expect(esito.causa).toBe('proposta')
     expect(fs.readFileSync(viva()).equals(originaleGrezzo)).toBe(true)
     await nessunaGenerazione()
     const scartata = fs.readFileSync(lineage('gen-1-scartata.md'), 'utf8')
@@ -148,35 +150,90 @@ describe('applicaProposta', () => {
     expect(esito.applicata).toBe(false)
     if (esito.applicata) return
     expect(esito.motivo).toContain('pageerror')
+    expect(esito.causa).toBe('proposta')
     expect(fs.readFileSync(viva(), 'utf8')).toBe(ORIGINALE)
     await nessunaGenerazione()
     expect(fs.readFileSync(lineage('gen-1-scartata.md'), 'utf8')).toContain('pageerror')
   })
 
-  it('salute che lancia (server giù) → applicata: false con motivo e ripristino', async () => {
+  it('salute che lancia (server giù) → infrastruttura: ripristino, nessun file di scarto', async () => {
     const esito = await applicaProposta(db, opz({
       salute: async () => { throw new Error('connect ECONNREFUSED 127.0.0.1:9') },
     }))
     expect(esito.applicata).toBe(false)
     if (esito.applicata) return
     expect(esito.motivo).toContain('ECONNREFUSED')
+    expect(esito.causa).toBe('infrastruttura')
     expect(fs.readFileSync(viva(), 'utf8')).toBe(ORIGINALE)
     await nessunaGenerazione()
-    expect(fs.existsSync(lineage('gen-1-scartata.md'))).toBe(true)
+    expect(fs.existsSync(lineage('gen-1-scartata.md'))).toBe(false)
   })
 
-  it('test che lanciano → applicata: false e ripristino', async () => {
-    const esito = await applicaProposta(db, opz({ eseguiTest: async () => { throw new Error('spawn npm ENOENT') } }))
-    expect(esito.applicata).toBe(false)
+  it('salute che segnala un guasto d\'infrastruttura → infrastruttura, nessun file di scarto', async () => {
+    const esito = await applicaProposta(db, opz({
+      salute: async () => ({ ok: false, motivo: 'login della sonda fallito', infrastruttura: true }),
+    }))
+    expect(esito).toMatchObject({ applicata: false, causa: 'infrastruttura' })
+    if (esito.applicata) return
+    expect(esito.motivo).toContain('login della sonda')
     expect(fs.readFileSync(viva(), 'utf8')).toBe(ORIGINALE)
     await nessunaGenerazione()
+    expect(fs.existsSync(lineage('gen-1-scartata.md'))).toBe(false)
+  })
+
+  it('telemetria non accettata → proposta scartata', async () => {
+    const esito = await applicaProposta(db, opz({ salute: async () => ({ ok: false, motivo: 'telemetria non accettata: 400' }) }))
+    expect(esito).toMatchObject({ applicata: false, causa: 'proposta' })
+    expect(fs.readFileSync(lineage('gen-1-scartata.md'), 'utf8')).toContain('telemetria non accettata: 400')
+  })
+
+  it('test non eseguibili (spawn, timeout) → infrastruttura, ripristino, nessun file di scarto', async () => {
+    for (const errore of ['spawn npm ENOENT', 'npm test oltre 300 s: interrotto.']) {
+      const esito = await applicaProposta(db, opz({ eseguiTest: async () => { throw new Error(errore) } }))
+      expect(esito).toMatchObject({ applicata: false, causa: 'infrastruttura' })
+      if (esito.applicata) return
+      expect(esito.motivo).toContain(errore)
+      expect(fs.readFileSync(viva(), 'utf8')).toBe(ORIGINALE)
+      await nessunaGenerazione()
+      expect(fs.existsSync(lineage('gen-1-scartata.md'))).toBe(false)
+    }
+  })
+
+  it('segnale mentre la proposta è installata → ripristino sincrono e uscita col codice del segnale', async () => {
+    const segnali = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const
+    const prima = Object.fromEntries(segnali.map((s) => [s, process.listeners(s)]))
+    const uscita = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never)
+    try {
+      let installata = ''
+      let dopoSegnale = ''
+      const esito = await applicaProposta(db, opz({
+        eseguiTest: async () => {
+          installata = fs.readFileSync(viva(), 'utf8')
+          // Il gestore registrato dal gate, chiamato come farebbe Node alla ricezione di SIGTERM
+          // (emettere il segnale vero raggiungerebbe anche i gestori del worker di vitest).
+          const gestori = process.listeners('SIGTERM').filter((l) => !prima.SIGTERM.includes(l))
+          expect(gestori).toHaveLength(1)
+          ;(gestori[0] as (s: string) => void)('SIGTERM')
+          dopoSegnale = fs.readFileSync(viva(), 'utf8')
+          return false
+        },
+      }))
+      expect(installata).toBe(seme('Proposta'))
+      expect(dopoSegnale).toBe(ORIGINALE)
+      expect(uscita).toHaveBeenCalledWith(143)
+      expect(esito.applicata).toBe(false)
+    } finally {
+      uscita.mockRestore()
+    }
+    // A gate finito i gestori sono stati tolti.
+    for (const s of segnali) expect(process.listeners(s)).toEqual(prima[s])
   })
 
   it('ramo archiviato → applicata: false senza scrivere nulla', async () => {
     await db.execute({ sql: `UPDATE branches SET status = 'archived' WHERE id = ?`, args: [id] })
     const prima = fs.readdirSync(lineage())
     const esito = await applicaProposta(db, opz())
-    expect(esito.applicata).toBe(false)
+    expect(esito).toMatchObject({ applicata: false, causa: 'infrastruttura' })
     expect(fs.readFileSync(viva(), 'utf8')).toBe(ORIGINALE)
     expect(fs.readdirSync(lineage())).toEqual(prima)
     await nessunaGenerazione()
@@ -201,5 +258,40 @@ describe('assicuraSonda', () => {
     expect(verifyPin('4321', u!.pin_hash, u!.pin_salt)).toBe(true)
     const n = await db.execute(`SELECT COUNT(*) AS n FROM users WHERE nickname = 'hc_probe'`)
     expect(Number(n.rows[0].n)).toBe(1)
+  })
+})
+
+describe('eseguiNpmTest', () => {
+  function vivo(pid: number): boolean {
+    try { process.kill(pid, 0); return true } catch { return false }
+  }
+
+  it('esito del comando: true con exit 0, false altrimenti', async () => {
+    expect(await eseguiNpmTest({ comando: [process.execPath, ['-e', 'process.exit(0)']] })).toBe(true)
+    expect(await eseguiNpmTest({ comando: [process.execPath, ['-e', 'process.exit(1)']] })).toBe(false)
+  })
+
+  it('oltre il timeout uccide tutto il gruppo di processi e rifiuta', async () => {
+    const pidFile = path.join(os.tmpdir(), `nipote-${process.pid}-${Date.now()}`)
+    // Il figlio lancia un nipote (come npm lancia vitest) e restano entrambi appesi.
+    const script = `
+      const { spawn } = require('node:child_process')
+      const n = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' })
+      require('node:fs').writeFileSync(${JSON.stringify(pidFile)}, String(n.pid))
+      setInterval(() => {}, 1000)
+    `
+    const inizio = Date.now()
+    await expect(
+      eseguiNpmTest({ timeoutMs: 800, comando: [process.execPath, ['-e', script]] })
+    ).rejects.toThrow(/oltre .* interrotto/)
+    expect(Date.now() - inizio).toBeLessThan(5000)
+    const nipote = Number(fs.readFileSync(pidFile, 'utf8'))
+    fs.rmSync(pidFile, { force: true })
+    for (let i = 0; i < 20 && vivo(nipote); i++) await new Promise((r) => setTimeout(r, 50))
+    expect(vivo(nipote)).toBe(false)
+  })
+
+  it('comando inesistente → rifiuta', async () => {
+    await expect(eseguiNpmTest({ comando: ['comando-che-non-esiste-xyz', []] })).rejects.toThrow()
   })
 })
