@@ -81,6 +81,44 @@ describe('registraGenerazione', () => {
     expect((await getBranch(db, 'rosso'))?.current_generation).toBe(0)
   })
 
+  it('changelog.md e digest.md aprono con quando (e giorno, se passato)', async () => {
+    const quando = new Date('2026-11-16T10:20:30.123Z')
+    await registraGenerazione(db, {
+      id: 'rosso', html: 'x', changelog: 'c', digest: 'd', modello: 'm', screenshot: screenshot(), quando, giorno: 4,
+    })
+    const dir = path.join(tmp, 'lineage', 'rosso', 'gen-1')
+    expect(fs.readFileSync(path.join(dir, 'changelog.md'), 'utf8')).toBe('quando: 2026-11-16T10:20:30.123Z\ngiorno: 4\n\nc\n\nmodello m\n')
+    expect(fs.readFileSync(path.join(dir, 'digest.md'), 'utf8')).toBe('quando: 2026-11-16T10:20:30.123Z\ngiorno: 4\n\nd\n')
+    // Nel DB il changelog resta senza intestazione.
+    const r = (await db.execute(`SELECT changelog FROM generations WHERE branch_id = 'rosso' AND number = 1`)).rows[0]
+    expect(r.changelog).toBe('c')
+  })
+
+  it('una cartella gen-N+1 orfana (nessuna riga nel DB) viene rimossa e la registrazione prosegue', async () => {
+    const orfana = path.join(tmp, 'lineage', 'rosso', 'gen-1')
+    fs.mkdirSync(orfana, { recursive: true })
+    fs.writeFileSync(path.join(orfana, 'index.html'), 'resto di un processo ucciso')
+    fs.writeFileSync(path.join(orfana, 'avanzo.txt'), 'x')
+    const n = await registraGenerazione(db, {
+      id: 'rosso', html: 'nuovo', changelog: 'c', digest: 'd', modello: 'm', screenshot: screenshot(),
+    })
+    expect(n).toBe(1)
+    expect(fs.readFileSync(path.join(orfana, 'index.html'), 'utf8')).toBe('nuovo')
+    expect(fs.existsSync(path.join(orfana, 'avanzo.txt'))).toBe(false)
+    expect((await getBranch(db, 'rosso'))?.current_generation).toBe(1)
+  })
+
+  it('una cartella gen-N+1 con la sua riga nel DB non viene toccata', async () => {
+    const dir = path.join(tmp, 'lineage', 'rosso', 'gen-1')
+    fs.mkdirSync(dir, { recursive: true })
+    fs.writeFileSync(path.join(dir, 'index.html'), 'registrata')
+    await db.execute(`INSERT INTO generations (branch_id, number, model, created_at) VALUES ('rosso', 1, 'x', 0)`)
+    await expect(
+      registraGenerazione(db, { id: 'rosso', html: 'x', changelog: 'c', digest: 'd', modello: 'm', screenshot: screenshot() })
+    ).rejects.toThrow(/già registrata/)
+    expect(fs.readFileSync(path.join(dir, 'index.html'), 'utf8')).toBe('registrata')
+  })
+
   it('rifiuta un ramo inesistente', async () => {
     await expect(
       registraGenerazione(db, {

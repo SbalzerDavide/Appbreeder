@@ -3,12 +3,16 @@ import { getDb } from '../lib/kernel/db'
 import { forka } from '../lib/ciclo/fork'
 import { pinSonda } from '../lib/ciclo/sonda'
 
-// Uso: npm run ciclo:fork -- <padre> --figlio <f> --changelog <f> --digest <f> --motivazione <testo> --base <url> [--modello <m>]
+// Uso: npm run ciclo:fork -- <padre> --figlio <f> --changelog <f> --digest <f>
+//        (--motivazione-file <f> | --motivazione <testo>) [--segmento <testo>] --base <url>
+//        [--modello <m>] [--giorno <n>]
+// La motivazione arriva di preferenza da file (testo libero del digest: niente quoting di shell).
 // Stampa l'EsitoFork in JSON ed esce con 0 anche se il fork non nasce. Esce con 1 per errori d'uso.
 
 const USO =
-  'Uso: npm run ciclo:fork -- <padre> --figlio <file> --changelog <file> --digest <file> --motivazione <testo> --base <url> [--modello <m>]'
-const OPZIONI = ['figlio', 'changelog', 'digest', 'motivazione', 'base', 'modello']
+  'Uso: npm run ciclo:fork -- <padre> --figlio <file> --changelog <file> --digest <file> ' +
+  '(--motivazione-file <file> | --motivazione <testo>) [--segmento <testo>] --base <url> [--modello <m>] [--giorno <n>]'
+const OPZIONI = ['figlio', 'changelog', 'digest', 'motivazione', 'motivazione-file', 'segmento', 'base', 'modello', 'giorno']
 
 function leggiArgomenti(argv: string[]): { padre: string; opz: Record<string, string> } | string {
   const opz: Record<string, string> = {}
@@ -24,7 +28,9 @@ function leggiArgomenti(argv: string[]): { padre: string; opz: Record<string, st
     } else posizionali.push(a)
   }
   if (posizionali.length !== 1) return 'Serve esattamente un id di ramo padre.'
-  for (const n of ['figlio', 'changelog', 'digest', 'motivazione', 'base']) if (!opz[n]) return `Manca --${n}.`
+  for (const n of ['figlio', 'changelog', 'digest', 'base']) if (!opz[n]) return `Manca --${n}.`
+  if (!opz.motivazione === !opz['motivazione-file']) return 'Serve una sola tra --motivazione-file e --motivazione.'
+  if (opz.giorno !== undefined && !/^\d+$/.test(opz.giorno)) return '--giorno vuole un intero.'
   return { padre: posizionali[0], opz }
 }
 
@@ -43,11 +49,12 @@ async function main(): Promise<number> {
     if (!fs.existsSync(f)) throw new Error(`File non trovato: ${f}`)
     return fs.readFileSync(f, 'utf8')
   }
-  let figlioHtml: string, changelog: string, digest: string
+  let figlioHtml: string, changelog: string, digest: string, motivazione: string
   try {
     figlioHtml = leggi(args.opz.figlio)
     changelog = leggi(args.opz.changelog)
     digest = leggi(args.opz.digest)
+    motivazione = args.opz['motivazione-file'] ? leggi(args.opz['motivazione-file']) : args.opz.motivazione
   } catch (e) {
     console.error(`${(e as Error).message}\n${USO}`)
     return 1
@@ -57,11 +64,14 @@ async function main(): Promise<number> {
     figlioHtml,
     changelog,
     digest,
-    motivazione: args.opz.motivazione,
+    motivazione,
+    segmento: args.opz.segmento,
+    giorno: args.opz.giorno === undefined ? undefined : Number(args.opz.giorno),
     modello: args.opz.modello ?? 'sconosciuto',
     base: args.opz.base,
     invito,
     pin: pinSonda(),
+    gestisciSegnali: true,
   })
   console.log(JSON.stringify(esito))
   return 0

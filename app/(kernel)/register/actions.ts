@@ -1,7 +1,7 @@
 'use server'
 import { redirect } from 'next/navigation'
 import { getDb } from '@/lib/kernel/db'
-import { createUser, NicknameTakenError } from '@/lib/kernel/users'
+import { createUser, nicknameRiservato, NicknameTakenError } from '@/lib/kernel/users'
 import { createSession } from '@/lib/kernel/sessions'
 import { setSessionCookie } from '@/lib/kernel/session-cookie'
 import { isValidDemographics } from '@/lib/kernel/enums'
@@ -25,6 +25,10 @@ export async function register(formData: FormData): Promise<void> {
     !consent || !isValidDemographics(demo)
   ) {
     redirect('/register?err=' + encodeURIComponent('Dati non validi o consenso mancante.'))
+  }
+  // Riservato alla sonda dell'health check: per chi si registra è un nickname già preso.
+  if (nicknameRiservato(nickname)) {
+    redirect('/register?err=' + encodeURIComponent('Nickname non disponibile, scegline un altro.'))
   }
 
   const db = getDb()

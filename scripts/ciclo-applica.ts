@@ -3,13 +3,13 @@ import { getDb } from '../lib/kernel/db'
 import { applicaProposta } from '../lib/ciclo/applica'
 import { pinSonda } from '../lib/ciclo/sonda'
 
-// Uso: npm run ciclo:applica -- <id> --proposta <f> --changelog <f> --digest <f> --base <url> [--modello <m>]
+// Uso: npm run ciclo:applica -- <id> --proposta <f> --changelog <f> --digest <f> --base <url> [--modello <m>] [--giorno <n>]
 // Stampa l'EsitoApplica in JSON ed esce con 0 anche se la proposta è scartata: è un esito, non
 // un guasto. Esce con 1 solo per errori d'uso o guasti inattesi (senza JSON).
 
 const USO =
-  'Uso: npm run ciclo:applica -- <id> --proposta <file> --changelog <file> --digest <file> --base <url> [--modello <m>]'
-const OPZIONI = ['proposta', 'changelog', 'digest', 'base', 'modello']
+  'Uso: npm run ciclo:applica -- <id> --proposta <file> --changelog <file> --digest <file> --base <url> [--modello <m>] [--giorno <n>]'
+const OPZIONI = ['proposta', 'changelog', 'digest', 'base', 'modello', 'giorno']
 
 function leggiArgomenti(argv: string[]): { id: string; opz: Record<string, string> } | string {
   const opz: Record<string, string> = {}
@@ -26,6 +26,7 @@ function leggiArgomenti(argv: string[]): { id: string; opz: Record<string, strin
   }
   if (posizionali.length !== 1) return 'Serve esattamente un id di ramo.'
   for (const n of ['proposta', 'changelog', 'digest', 'base']) if (!opz[n]) return `Manca --${n}.`
+  if (opz.giorno !== undefined && !/^\d+$/.test(opz.giorno)) return '--giorno vuole un intero.'
   return { id: posizionali[0], opz }
 }
 
@@ -62,7 +63,12 @@ async function main(): Promise<number> {
     base: args.opz.base,
     invito,
     pin: pinSonda(),
+    giorno: args.opz.giorno === undefined ? undefined : Number(args.opz.giorno),
+    gestisciSegnali: true,
   })
+  if (esito.ripristinatoDaLineage) {
+    console.error(`Attenzione: rami/${args.id}/index.html non coincideva con la lineage ed è stato ripristinato.`)
+  }
   console.log(JSON.stringify(esito))
   return 0
 }

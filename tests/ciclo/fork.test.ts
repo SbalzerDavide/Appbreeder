@@ -65,7 +65,7 @@ describe('forka', () => {
       expect(fs.existsSync(rami('blu', 'index.html'))).toBe(true)
       return { applicata: true as const, generazione: 3 }
     })
-    const esito = await forka(db, opz(applica as unknown as typeof applicaProposta))
+    const esito = await forka(db, opz(applica as unknown as typeof applicaProposta, { segmento: 'age_band 55-64', giorno: 9 }))
     expect(esito).toEqual({ nato: true, figlio: 'blu', generazione: 3 })
     expect(applica.mock.calls[0][1]).toMatchObject({ propostaHtml: '<html>figlio</html>', changelog: 'c', digest: 'd' })
     const figlio = await getBranch(db, 'blu')
@@ -76,7 +76,10 @@ describe('forka', () => {
     const origine = fs.readFileSync(lineage('blu', 'ORIGINE.md'), 'utf8')
     expect(origine).toContain('rosso')
     expect(origine).toContain('Perché sì.')
-    expect(origine).toContain('2')
+    expect(origine).toContain('- generazione del padre: 2')
+    expect(origine).toContain('- segmento: age_band 55-64')
+    expect(origine).toContain('- giorno: 9')
+    expect(fs.existsSync(lineage('rosso', 'fork-annullati'))).toBe(false)
   })
 
   it('il figlio ha index.html = figlioHtml quando applica installa la proposta', async () => {
@@ -116,10 +119,29 @@ describe('forka', () => {
     expect(fs.readFileSync(rami('rosso', 'index.html'), 'utf8')).toBe('<html>rosso</html>')
   })
 
+  it('un fork annullato lascia al padre fork-annullati/<quando>.md con motivazione, segmento, motivo e changelog', async () => {
+    const esito = await forka(db, opz(applicaKo, { segmento: 'profession creativo/design', changelog: 'Tela più grande.', giorno: 5 }))
+    expect(esito.nato).toBe(false)
+    const dir = lineage('rosso', 'fork-annullati')
+    const file = fs.readdirSync(dir)
+    expect(file).toHaveLength(1)
+    expect(file[0]).toMatch(/^\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-\d{3}Z\.md$/)
+    const testo = fs.readFileSync(path.join(dir, file[0]), 'utf8')
+    for (const atteso of ['Perché sì.', 'profession creativo/design', 'Mutazione del figlio rifiutata: no', 'Tela più grande.', '- giorno: 5'])
+      expect(testo).toContain(atteso)
+  })
+
   it('un\'eccezione di applica annulla il fork (causa infrastruttura)', async () => {
     const esito = await forka(db, opz(async () => { throw new Error('boom') }))
     expect(esito).toMatchObject({ nato: false, causa: 'infrastruttura' })
     expect(await getBranch(db, 'blu')).toBeNull()
+    expect(fs.readdirSync(lineage('rosso', 'fork-annullati'))).toHaveLength(1)
+  })
+
+  it('passa gestisciSegnali e giorno ad applica', async () => {
+    const applica = vi.fn(applicaOk)
+    await forka(db, opz(applica, { gestisciSegnali: true, giorno: 2 }))
+    expect(applica.mock.calls[0][1]).toMatchObject({ gestisciSegnali: true, giorno: 2 })
   })
 
   it('un fork annullato non consuma l\'id', async () => {
@@ -136,6 +158,26 @@ describe('forka', () => {
 })
 
 describe('annullaFork', () => {
+  it('toglie prima la riga branches, poi i file', async () => {
+    await nuovoRamo('blu')
+    const ordine: string[] = []
+    const execute = db.execute.bind(db)
+    const spia = vi.spyOn(db, 'execute').mockImplementation(((q: Parameters<Client['execute']>[0]) => {
+      const sql = typeof q === 'string' ? q : q.sql
+      ordine.push(`${sql.split(' WHERE')[0]} (file: ${fs.existsSync(rami('blu')) ? 'ci sono' : 'già tolti'})`)
+      return execute(q)
+    }) as Client['execute'])
+    try {
+      await annullaFork(db, 'blu')
+    } finally {
+      spia.mockRestore()
+    }
+    expect(ordine[0]).toBe('DELETE FROM branches (file: ci sono)')
+    expect(ordine.every((o) => o.endsWith('(file: ci sono)'))).toBe(true)
+    expect(fs.existsSync(rami('blu'))).toBe(false)
+    expect(await getBranch(db, 'blu')).toBeNull()
+  })
+
   it('è idempotente su un figlio inesistente', async () => {
     await annullaFork(db, 'blu')
     expect(await getBranch(db, 'rosso')).not.toBeNull()

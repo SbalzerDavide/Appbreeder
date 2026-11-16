@@ -35,3 +35,18 @@ test('registrazione con invito porta al seme (ramo unico)', async ({ page }) => 
   await expect(page.getByTestId('esempio-invia')).toBeVisible()
   await expect(page.getByTestId('esempio-contatore')).toBeVisible()
 })
+
+test('il nickname della sonda dell\'health check non si può registrare', async ({ page }) => {
+  await page.goto('/?invite=e2e-invito')
+  await expect(page).toHaveURL(/\/register/)
+  await page.getByLabel('Nickname').fill('hc_probe')
+  await page.getByLabel('PIN').fill('1234')
+  await page.getByLabel('Sesso').selectOption('altro')
+  await page.getByLabel('Età').selectOption('35-44')
+  await page.getByLabel('Formazione').selectOption('altro')
+  await page.getByLabel('Professione').selectOption('altro')
+  await page.getByLabel(/acconsento/i).check()
+  await page.getByRole('button', { name: /entra/i }).click()
+  await expect(page).toHaveURL(/\/register\?err=/)
+  await expect(page.getByText('Nickname non disponibile, scegline un altro.')).toBeVisible()
+})

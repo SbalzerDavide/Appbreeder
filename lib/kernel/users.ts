@@ -17,6 +17,15 @@ export class InvalidDemographicsError extends Error {
   }
 }
 
+/** Nickname della sonda dell'health check del ciclo notturno (lib/ciclo/sonda.ts). */
+export const NICKNAME_SONDA = 'hc_probe'
+/** Nickname che la registrazione pubblica rifiuta; `createUser` li accetta (serve alla sonda). */
+export const NICKNAME_RISERVATI: readonly string[] = [NICKNAME_SONDA]
+
+export function nicknameRiservato(nickname: string): boolean {
+  return NICKNAME_RISERVATI.includes(nickname.trim().toLowerCase())
+}
+
 export type NewUser = DemographicsInput & { nickname: string; pin: string }
 export type UserRow = { id: string; nickname: string; pin_hash: string; pin_salt: string }
 

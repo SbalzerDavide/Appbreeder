@@ -10,18 +10,25 @@ import { dirLineage, dirRami, idValido } from '../kernel/semi/percorsi'
 import { controllaSalute } from './salute'
 import { registraGenerazione } from './registra'
 import { assicuraSonda } from './sonda'
+import { intestazione, marcaTempo, scriviNota } from './memoria'
 
 /**
  * `causa` separa le proposte rifiutate dai controlli (`proposta`: validatore, test falliti,
  * pageerror, stato HTTP, telemetria) dai controlli che non sono riusciti a girare
  * (`infrastruttura`: server giù, browser assente, test oltre il tempo, login della sonda...).
- * Solo le prime lasciano `gen-<N+1>-scartata.md`: l'AI non deve imparare che una buona mutazione
- * è stata «rifiutata» perché quella notte mancava il server.
+ * Le prime lasciano `lineage/<id>/scartate/<quando>-gen-<N+1>.md` (motivo, changelog, digest);
+ * le seconde `lineage/<id>/notti/<quando>.md` («non valutata»): l'AI non deve imparare che una
+ * buona mutazione è stata «rifiutata» perché quella notte mancava il server, ma non deve nemmeno
+ * perdere il digest di quella notte.
+ *
+ * `ripristinatoDaLineage: true` segnala che il file vivo `rami/<id>/index.html` non coincideva
+ * con la generazione registrata ed è stato riportato a `lineage/<id>/gen-<N>/index.html` prima
+ * di provare la proposta.
  */
 export type CausaRifiuto = 'proposta' | 'infrastruttura'
 export type EsitoApplica =
-  | { applicata: true; generazione: number }
-  | { applicata: false; motivo: string; causa: CausaRifiuto }
+  | { applicata: true; generazione: number; ripristinatoDaLineage?: true }
+  | { applicata: false; motivo: string; causa: CausaRifiuto; ripristinatoDaLineage?: true }
 
 export type OpzioniApplica = {
   id: string
@@ -32,11 +39,18 @@ export type OpzioniApplica = {
   base: string
   invito: string
   pin: string
+  /** Giorno dell'esperimento (se l'esecutore lo conosce): finisce nelle intestazioni della lineage. */
+  giorno?: number
   /** true se i test passano, false se falliscono; un'eccezione vuol dire «non eseguibili». */
   eseguiTest?: () => Promise<boolean>
   salute?: typeof controllaSalute
   /** Tempo massimo di `npm test` (solo per l'esecuzione predefinita). */
   timeoutTestMs?: number
+  /**
+   * Solo per i processi CLI: su SIGINT/SIGTERM/SIGHUP ripristina il file e chiama `process.exit`.
+   * Un chiamante in-process (l'esecutore cloud) lo lascia a false e gestisce i segnali da sé.
+   */
+  gestisciSegnali?: boolean
 }
 
 export const TIMEOUT_TEST_MS = 5 * 60_000
@@ -84,62 +98,104 @@ function messaggio(e: unknown): string {
 }
 
 /**
- * Gate deterministico di una proposta: ramo vivo → validatore → backup di `rami/<id>/index.html`
- * → installazione → `npm test` → health check nel browser → registro della generazione N+1.
- * Dopo l'installazione ogni fallimento ripristina il file originale, byte per byte, anche se il
- * processo riceve SIGINT/SIGTERM/SIGHUP mentre la proposta è installata. I rifiuti della
- * proposta lasciano `lineage/<id>/gen-<N+1>-scartata.md` col motivo; quelli d'infrastruttura no.
+ * Gate deterministico di una proposta: ramo vivo → integrità del file vivo → validatore → backup
+ * di `rami/<id>/index.html` → installazione → `npm test` → health check nel browser → registro
+ * della generazione N+1. Dopo l'installazione ogni fallimento ripristina il file originale, byte
+ * per byte (anche su SIGINT/SIGTERM/SIGHUP se `gestisciSegnali`). Una proposta identica al file
+ * attuale («nessuna modifica») che non passa test o health check è un guasto d'infrastruttura:
+ * il file è quello che gira già.
  */
 export async function applicaProposta(db: Client, opz: OpzioniApplica): Promise<EsitoApplica> {
   const { id } = opz
-  const infrastruttura = (motivo: string): EsitoApplica => ({ applicata: false, motivo, causa: 'infrastruttura' })
-  if (!idValido(id)) return infrastruttura(`id di ramo non valido: «${id}».`)
+  if (!idValido(id)) return { applicata: false, motivo: `id di ramo non valido: «${id}».`, causa: 'infrastruttura' }
   const ramo = await getBranch(db, id)
-  if (!ramo) return infrastruttura(`Il ramo «${id}» non esiste.`)
-  if (ramo.status !== 'alive') return infrastruttura(`Il ramo «${id}» non è vivo (stato: ${ramo.status}).`)
+  if (!ramo) return { applicata: false, motivo: `Il ramo «${id}» non esiste.`, causa: 'infrastruttura' }
+  if (ramo.status !== 'alive') {
+    return { applicata: false, motivo: `Il ramo «${id}» non è vivo (stato: ${ramo.status}).`, causa: 'infrastruttura' }
+  }
 
   const prossima = ramo.current_generation + 1
-  const scarta = (motivo: string): EsitoApplica => {
-    const testo = [
-      `# Generazione ${prossima} scartata`,
-      '',
-      `- quando: ${new Date().toISOString()}`,
-      `- modello: ${opz.modello}`,
-      '',
-      '## Motivo',
-      '',
-      motivo,
-      '',
-      '## Changelog proposto',
-      '',
-      opz.changelog.trim(),
-      '',
-    ].join('\n')
+  const quando = new Date()
+  const dirRamo = path.join(dirLineage(), id)
+  let ripristinato = false
+  const segna = <T extends EsitoApplica>(e: T): T => (ripristinato ? { ...e, ripristinatoDaLineage: true } : e)
+  const testa = (titolo: string) => [titolo, '', ...intestazione(quando, opz.giorno), `- modello: ${opz.modello}`, '']
+  const digest = opz.digest.trim()
+
+  const infrastruttura = (motivo: string): EsitoApplica => {
     try {
-      const dir = path.join(dirLineage(), id)
-      fs.mkdirSync(dir, { recursive: true })
-      fs.writeFileSync(path.join(dir, `gen-${prossima}-scartata.md`), testo)
+      scriviNota(path.join(dirRamo, 'notti'), marcaTempo(quando), [
+        ...testa('# Notte non valutata'),
+        `non valutata: ${motivo}`,
+        '',
+        '## Digest',
+        '',
+        digest,
+        '',
+      ].join('\n'))
+    } catch (e) {
+      motivo += ` (e non è stato possibile scrivere la nota della notte: ${messaggio(e)})`
+    }
+    return segna({ applicata: false, motivo, causa: 'infrastruttura' })
+  }
+  const scarta = (motivo: string): EsitoApplica => {
+    try {
+      scriviNota(path.join(dirRamo, 'scartate'), `${marcaTempo(quando)}-gen-${prossima}`, [
+        ...testa(`# Generazione ${prossima} scartata`),
+        '## Motivo',
+        '',
+        motivo,
+        '',
+        '## Changelog proposto',
+        '',
+        opz.changelog.trim(),
+        '',
+        '## Digest',
+        '',
+        digest,
+        '',
+      ].join('\n'))
     } catch (e) {
       motivo += ` (e non è stato possibile scrivere il file della proposta scartata: ${messaggio(e)})`
     }
-    return { applicata: false, motivo, causa: 'proposta' }
+    return segna({ applicata: false, motivo, causa: 'proposta' })
+  }
+
+  // Integrità: il file vivo deve essere la generazione registrata. Se non lo è (installazione
+  // interrotta da SIGKILL/OOM, scrittura diretta di un agente) torna quella registrata. Un figlio
+  // appena nato da un fork non ha ancora la sua cartella: niente da confrontare.
+  const viva = path.join(dirRami(), id, 'index.html')
+  const registrata = path.join(dirRamo, `gen-${ramo.current_generation}`, 'index.html')
+  try {
+    if (fs.existsSync(registrata)) {
+      const atteso = fs.readFileSync(registrata)
+      const attuale = fs.existsSync(viva) ? fs.readFileSync(viva) : null
+      if (!attuale || !attuale.equals(atteso)) {
+        fs.mkdirSync(path.dirname(viva), { recursive: true })
+        fs.writeFileSync(viva, atteso)
+        ripristinato = true
+        console.error(`Il file vivo ${viva} non coincideva con ${registrata}: ripristinato dalla lineage.`)
+      }
+    }
+  } catch (e) {
+    return infrastruttura(`Controllo d'integrità del file vivo fallito: ${messaggio(e)}`)
   }
 
   const { errori, dichiarazione } = validaSeme(opz.propostaHtml, caricaLibrerie())
   if (errori.length) return scarta(`La proposta non supera il validatore:\n- ${errori.join('\n- ')}`)
   if (!dichiarazione) return scarta('La proposta non supera il validatore: manca la dichiarazione del seme.')
 
-  const viva = path.join(dirRami(), id, 'index.html')
   let backup: Buffer
   try {
     backup = fs.readFileSync(viva)
   } catch (e) {
     return infrastruttura(`Impossibile leggere il seme attuale ${viva}: ${messaggio(e)}`)
   }
+  const identica = Buffer.from(opz.propostaHtml).equals(backup)
 
   // Interrotto mentre la proposta è installata (per esempio dal timeout dell'esecutore): il
   // `finally` non girerebbe, quindi il ripristino avviene qui, in modo sincrono, prima di uscire.
-  const gestori = Object.entries(SEGNALI).map(([segnale, codice]) => {
+  const gestori = !opz.gestisciSegnali ? [] : Object.entries(SEGNALI).map(([segnale, codice]) => {
     const gestore = () => {
       try { fs.writeFileSync(viva, backup) } catch {}
       process.exit(codice)
@@ -148,9 +204,10 @@ export async function applicaProposta(db: Client, opz: OpzioniApplica): Promise<
     return [segnale, gestore] as const
   })
 
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), `applica-${id}-`))
-  const screenshot = path.join(tmp, 'screenshot.png')
+  let tmp: string | null = null
   try {
+    tmp = fs.mkdtempSync(path.join(os.tmpdir(), `applica-${id}-`))
+    const screenshot = path.join(tmp, 'screenshot.png')
     fs.writeFileSync(viva, opz.propostaHtml)
 
     let rifiuto: { motivo: string; causa: CausaRifiuto } | null = null
@@ -179,11 +236,18 @@ export async function applicaProposta(db: Client, opz: OpzioniApplica): Promise<
       try {
         const generazione = await registraGenerazione(db, {
           id, html: opz.propostaHtml, changelog: opz.changelog, digest: opz.digest,
-          modello: opz.modello, screenshot,
+          modello: opz.modello, screenshot, quando, giorno: opz.giorno,
         })
-        return { applicata: true, generazione }
+        return segna({ applicata: true, generazione })
       } catch (e) {
         rifiuto = { motivo: `Registrazione della generazione fallita: ${messaggio(e)}`, causa: 'infrastruttura' }
+      }
+    }
+    // «Nessuna modifica» che fallisce: il file è quello che gira già, la colpa non è sua.
+    if (identica && rifiuto.causa === 'proposta') {
+      rifiuto = {
+        motivo: `${rifiuto.motivo} La proposta è identica al file attuale: il guasto non dipende da lei.`,
+        causa: 'infrastruttura',
       }
     }
 
@@ -191,10 +255,10 @@ export async function applicaProposta(db: Client, opz: OpzioniApplica): Promise<
     return rifiuto.causa === 'proposta' ? scarta(rifiuto.motivo) : infrastruttura(rifiuto.motivo)
   } catch (e) {
     // Errore inatteso (per esempio in scrittura): il seme originale torna comunque al suo posto.
-    fs.writeFileSync(viva, backup)
+    try { fs.writeFileSync(viva, backup) } catch {}
     return infrastruttura(`Errore durante l'applicazione: ${messaggio(e)}`)
   } finally {
     for (const [segnale, gestore] of gestori) process.off(segnale, gestore)
-    fs.rmSync(tmp, { recursive: true, force: true })
+    if (tmp) fs.rmSync(tmp, { recursive: true, force: true })
   }
 }

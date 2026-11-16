@@ -6,6 +6,7 @@ import { copiaDocumenti } from '../kernel/documenti'
 import { prossimoId } from '../kernel/semi/id-ramo'
 import { dirLineage, dirRami, idValido } from '../kernel/semi/percorsi'
 import { applicaProposta, type CausaRifiuto } from './applica'
+import { intestazione, marcaTempo, scriviNota } from './memoria'
 
 export const MAX_RAMI_VIVI = 4
 
@@ -19,27 +20,67 @@ export type OpzioniFork = {
   changelog: string
   digest: string
   motivazione: string
+  /** Segmento demografico che si stacca (dal digest). */
+  segmento?: string
+  /** Giorno dell'esperimento, se noto: finisce nelle intestazioni della lineage. */
+  giorno?: number
   modello: string
   base: string
   invito: string
   pin: string
   applica?: typeof applicaProposta
+  /** Passato ad `applicaProposta`: solo per i processi CLI. */
+  gestisciSegnali?: boolean
 }
 
-/** Rimuove ogni traccia del figlio (rami, documenti, branches, generations, lineage); gli eventi restano. */
+/**
+ * Rimuove ogni traccia del figlio; gli eventi restano. Prima la riga `branches` (il ramo smette
+ * subito di esistere per lobby e routing), poi generazioni e documenti, infine i file: un
+ * annullamento interrotto lascia al più file orfani, mai un ramo vivo senza pagina.
+ */
 export async function annullaFork(db: Client, figlio: string): Promise<void> {
   if (!idValido(figlio)) return
+  await db.execute({ sql: 'DELETE FROM branches WHERE id = ?', args: [figlio] })
+  await db.execute({ sql: 'DELETE FROM generations WHERE branch_id = ?', args: [figlio] })
+  await db.execute({ sql: 'DELETE FROM documenti WHERE ramo = ?', args: [figlio] })
   fs.rmSync(path.join(dirRami(), figlio), { recursive: true, force: true })
   fs.rmSync(path.join(dirLineage(), figlio), { recursive: true, force: true })
-  await db.execute({ sql: 'DELETE FROM documenti WHERE ramo = ?', args: [figlio] })
-  await db.execute({ sql: 'DELETE FROM generations WHERE branch_id = ?', args: [figlio] })
-  await db.execute({ sql: 'DELETE FROM branches WHERE id = ?', args: [figlio] })
+}
+
+/** Nota `lineage/<padre>/fork-annullati/<quando>.md`: le notti successive sanno cosa non ha funzionato. */
+function notaForkAnnullato(opz: OpzioniFork, quando: Date, figlio: string, motivo: string): string {
+  try {
+    scriviNota(path.join(dirLineage(), opz.padre, 'fork-annullati'), marcaTempo(quando), [
+      `# Fork annullato (figlio provvisorio ${figlio})`,
+      '',
+      ...intestazione(quando, opz.giorno),
+      `- modello: ${opz.modello}`,
+      `- segmento: ${opz.segmento?.trim() || 'non indicato'}`,
+      '',
+      '## Motivazione',
+      '',
+      opz.motivazione.trim(),
+      '',
+      '## Motivo dell\'annullamento',
+      '',
+      motivo,
+      '',
+      '## Changelog del figlio',
+      '',
+      opz.changelog.trim(),
+      '',
+    ].join('\n'))
+    return motivo
+  } catch (e) {
+    return `${motivo} (e non è stato possibile scrivere la nota del fork annullato: ${e instanceof Error ? e.message : String(e)})`
+  }
 }
 
 /**
  * Fork indipendente dal seme: copia pagina e documenti del padre in un nuovo ramo, poi il figlio
  * riceve la sua prima mutazione (`figlioHtml`) attraverso lo stesso gate di `applicaProposta`.
- * Se la mutazione fallisce il fork è annullato e l'id resta libero.
+ * Se la mutazione fallisce il fork è annullato, l'id resta libero e il padre riceve
+ * `lineage/<padre>/fork-annullati/<quando>.md` (motivazione, segmento, motivo, changelog del figlio).
  */
 export async function forka(db: Client, opz: OpzioniFork): Promise<EsitoFork> {
   const padre = idValido(opz.padre) ? await getBranch(db, opz.padre) : null
@@ -57,6 +98,12 @@ export async function forka(db: Client, opz: OpzioniFork): Promise<EsitoFork> {
   }
 
   const figlio = await prossimoId(db)
+  const quando = new Date()
+  const annulla = async (motivo: string, causa?: CausaRifiuto): Promise<EsitoFork> => {
+    await annullaFork(db, figlio)
+    const m = notaForkAnnullato(opz, quando, figlio, motivo)
+    return causa ? { nato: false, motivo: m, causa } : { nato: false, motivo: m }
+  }
   try {
     fs.cpSync(sorgente, path.join(dirRami(), figlio), { recursive: true })
     await copiaDocumenti(db, padre.id, figlio)
@@ -68,7 +115,8 @@ export async function forka(db: Client, opz: OpzioniFork): Promise<EsitoFork> {
       '',
       `- padre: ${padre.id}`,
       `- generazione del padre: ${padre.current_generation}`,
-      `- quando: ${new Date().toISOString()}`,
+      ...intestazione(quando, opz.giorno),
+      `- segmento: ${opz.segmento?.trim() || 'non indicato'}`,
       '',
       '## Motivazione',
       '',
@@ -76,8 +124,7 @@ export async function forka(db: Client, opz: OpzioniFork): Promise<EsitoFork> {
       '',
     ].join('\n'))
   } catch (e) {
-    await annullaFork(db, figlio)
-    return { nato: false, motivo: `Creazione del figlio fallita: ${e instanceof Error ? e.message : String(e)}` }
+    return annulla(`Creazione del figlio fallita: ${e instanceof Error ? e.message : String(e)}`, 'infrastruttura')
   }
 
   const applica = opz.applica ?? applicaProposta
@@ -85,15 +132,12 @@ export async function forka(db: Client, opz: OpzioniFork): Promise<EsitoFork> {
   try {
     esito = await applica(db, {
       id: figlio, propostaHtml: opz.figlioHtml, changelog: opz.changelog, digest: opz.digest,
-      modello: opz.modello, base: opz.base, invito: opz.invito, pin: opz.pin,
+      modello: opz.modello, base: opz.base, invito: opz.invito, pin: opz.pin, giorno: opz.giorno,
+      gestisciSegnali: opz.gestisciSegnali,
     })
   } catch (e) {
-    await annullaFork(db, figlio)
-    return { nato: false, motivo: `Mutazione del figlio non eseguibile: ${e instanceof Error ? e.message : String(e)}`, causa: 'infrastruttura' }
+    return annulla(`Mutazione del figlio non eseguibile: ${e instanceof Error ? e.message : String(e)}`, 'infrastruttura')
   }
-  if (!esito.applicata) {
-    await annullaFork(db, figlio)
-    return { nato: false, motivo: `Mutazione del figlio rifiutata: ${esito.motivo}`, causa: esito.causa }
-  }
+  if (!esito.applicata) return annulla(`Mutazione del figlio rifiutata: ${esito.motivo}`, esito.causa)
   return { nato: true, figlio, generazione: esito.generazione }
 }
