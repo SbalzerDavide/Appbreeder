@@ -127,6 +127,7 @@ describe('eseguiNotte', () => {
     expect(prompt).toContain('- GIORNO: 1')
     expect(prompt).toContain(path.join(prog, 'engine', 'prompt', 'digest.md'))
     expect(prompt).toContain('in questo ambiente usa lo strumento valida_seme al posto del comando npm')
+    expect(prompt).toContain('Con Grep non usare il parametro glob; restringi con path.')
 
     expect(o.applica).toHaveBeenCalledTimes(1)
     const chiamata = vi.mocked(o.applica!).mock.calls[0][1]

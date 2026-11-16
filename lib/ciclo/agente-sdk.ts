@@ -36,16 +36,19 @@ function inCiclo(cwd: string, file: string): boolean {
   return file !== ciclo && dentro(ciclo, file)
 }
 
-/** Un percorso con un segmento `.git` (la cartella di git, con le credenziali del checkout). */
+/**
+ * Un percorso con un segmento `.git` (la cartella di git, con le credenziali del checkout), senza
+ * badare alle maiuscole: su macOS `.GIT/config` è lo stesso file.
+ */
 function inGit(cwd: string, file: string): boolean {
-  return path.relative(cwd, file).split(/[\\/]/).includes('.git')
+  return path.relative(cwd, file).split(/[\\/]/).some((seg) => seg.toLowerCase() === '.git')
 }
 
 /** Le regole degli strumenti: lettura nel progetto (mai `.env*`), scrittura solo in `.ciclo/`. */
 export function permesso(cwd: string, nome: string, input: Record<string, unknown>): { ok: true } | { ok: false; motivo: string } {
   const no = (motivo: string) => ({ ok: false as const, motivo })
   const percorso = (v: unknown) => (typeof v === 'string' && v !== '' ? path.resolve(cwd, v) : null)
-  const segreto = (f: string) => /^\.env/.test(path.basename(f)) || inGit(cwd, f)
+  const segreto = (f: string) => /^\.env/i.test(path.basename(f)) || inGit(cwd, f)
   switch (nome) {
     case STRUMENTO_RISPOSTA:
       return { ok: true }
@@ -65,10 +68,16 @@ export function permesso(cwd: string, nome: string, input: Record<string, unknow
       const f = input.path === undefined ? cwd : percorso(input.path)
       if (!f || !dentro(cwd, f)) return no('Puoi cercare solo dentro il progetto.')
       if (segreto(f)) return no('I file .env e la cartella .git non si leggono.')
-      // Nemmeno dalla radice con uno schema di percorsi che entra in .git (`.git/**`, `**/.git/config`):
-      // il `pattern` di Glob e il `glob` di Grep (il `pattern` di Grep è il testo cercato).
-      const schema = nome === 'Glob' ? input.pattern : input.glob
-      if (typeof schema === 'string' && /(^|[\\/])\.git([\\/]|$)/.test(schema)) return no('La cartella .git non si legge.')
+      // Il CLI lancia `rg --hidden --glob '!.git' ... --glob <glob>` e in ripgrep vince l'ultimo glob:
+      // qualunque `glob` («*», «{.gi?,.gi?/**}», ...) può riaprire .git e i file ignorati come .env.
+      // Niente `glob`, la ricerca si restringe con `path`. (`type` non scavalca le esclusioni.)
+      if (nome === 'Grep' && input.glob !== undefined) {
+        return no('Con Grep non usare il parametro glob: restringi la ricerca con path.')
+      }
+      // Glob elenca solo nomi; basta che lo schema non nomini .git o .env.
+      if (nome === 'Glob' && typeof input.pattern === 'string' && /\.git|\.env/i.test(input.pattern)) {
+        return no('Glob non cerca dentro .git né i file .env.')
+      }
       return { ok: true }
     }
     case 'Write':

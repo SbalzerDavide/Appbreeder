@@ -51,11 +51,37 @@ describe('permesso', () => {
     expect(ok('Glob', { pattern: '*', path: '.git' })).toBe(false)
     expect(ok('Glob', { pattern: '.git/**' })).toBe(false)
     expect(ok('Glob', { pattern: '**/.git/config' })).toBe(false)
-    expect(ok('Grep', { pattern: 'x', glob: '.git/*' })).toBe(false)
     // Un segmento che solo somiglia a .git va bene; il testo cercato da Grep può nominare .git.
     expect(ok('Read', { file_path: '/progetto/.gitignore' })).toBe(true)
     expect(ok('Read', { file_path: '/progetto/docs/.github/x.md' })).toBe(true)
     expect(ok('Grep', { pattern: '.git/config' })).toBe(true)
+  })
+
+  it('.git e .env senza badare alle maiuscole (macOS)', () => {
+    expect(ok('Read', { file_path: '.GIT/config' })).toBe(false)
+    expect(ok('Read', { file_path: '/progetto/.Git/HEAD' })).toBe(false)
+    expect(ok('Read', { file_path: '/progetto/.ENV' })).toBe(false)
+    expect(ok('Grep', { pattern: 'x', path: '.GIT' })).toBe(false)
+    expect(ok('Glob', { pattern: '*', path: '/progetto/.gIt' })).toBe(false)
+  })
+
+  it('Grep con qualunque glob è negato (in ripgrep l\'ultimo glob vince su !.git); con path sì', () => {
+    for (const glob of ['*', '**', '**/*', '{.git,.git/**}', '{.gi?,.gi?/**}', '{[.]git,[.]git/*}', '.git/*', '*.md', '']) {
+      expect(ok('Grep', { pattern: 'extraheader', glob })).toBe(false)
+    }
+    expect(ok('Grep', { pattern: 'extraheader', path: 'lineage/rosso' })).toBe(true)
+    expect(ok('Grep', { pattern: 'extraheader', path: '/progetto/rami', output_mode: 'content', '-i': true })).toBe(true)
+    expect(ok('Grep', { pattern: 'extraheader' })).toBe(true)
+    // type non scavalca le esclusioni di rg (verificato: -t json non entra in .git, -t all non riapre .env).
+    expect(ok('Grep', { pattern: 'x', type: 'json' })).toBe(true)
+  })
+
+  it('Glob: niente schemi che nominano .git o .env', () => {
+    for (const pattern of ['.git/**', '**/.GIT/*', '.env*', '**/.Env.local', '{.git,x}/**']) {
+      expect(ok('Glob', { pattern })).toBe(false)
+    }
+    expect(ok('Glob', { pattern: '**/*.md' })).toBe(true)
+    expect(ok('Glob', { pattern: '*', path: 'lineage' })).toBe(true)
   })
 
   it('valida_seme solo su file dentro .ciclo/ (mai .git)', () => {

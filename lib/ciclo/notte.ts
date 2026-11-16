@@ -127,7 +127,7 @@ export function promptDigest(progetto: string, lavoro: string, giorno: number): 
     'Nota: in questo ambiente usa lo strumento valida_seme al posto del comando npm ' +
     '(`npm run valida-seme`): gli passi il percorso del file, risponde con errori e avvisi. ' +
     'Non hai una shell: per copiare un file leggilo e riscrivilo con lo strumento di scrittura, ' +
-    'che può scrivere solo dentro .ciclo/.'
+    'che può scrivere solo dentro .ciclo/. Con Grep non usare il parametro glob; restringi con path.'
 }
 
 function esitoApplica(e: EsitoApplica): string {
