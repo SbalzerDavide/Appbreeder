@@ -432,4 +432,20 @@ describe('eseguiNpmTest', () => {
   it('comando inesistente → rifiuta', async () => {
     await expect(eseguiNpmTest({ comando: ['comando-che-non-esiste-xyz', []] })).rejects.toThrow()
   })
+
+  it('per default il comando gira senza i segreti dell\'esecutore', async () => {
+    const nomi = ['TURSO_KERNEL_URL', 'TURSO_KERNEL_TOKEN', 'ANTHROPIC_API_KEY', 'SONDA_PIN', 'INVITE_CODE', 'SESSION_SECRET', 'GITHUB_TOKEN']
+    const prima = Object.fromEntries(nomi.map((n) => [n, process.env[n]]))
+    for (const n of nomi) process.env[n] = `valore-di-${n}`
+    process.env.CICLO_PROVA_AMBIENTE = 'resta'
+    try {
+      // Esce con 0 solo se nessun segreto è visibile e il resto dell'ambiente sì.
+      const script = `const e = process.env; const nomi = ${JSON.stringify(nomi)};
+        process.exit(nomi.some((n) => n in e) || e.CICLO_PROVA_AMBIENTE !== 'resta' || !e.PATH ? 1 : 0)`
+      expect(await eseguiNpmTest({ comando: [process.execPath, ['-e', script]] })).toBe(true)
+    } finally {
+      for (const n of nomi) if (prima[n] === undefined) delete process.env[n]; else process.env[n] = prima[n]
+      delete process.env.CICLO_PROVA_AMBIENTE
+    }
+  })
 })

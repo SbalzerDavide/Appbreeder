@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { chromium } from '@playwright/test'
 import { SONDA } from './sonda'
+import { ambienteBrowser } from './ambiente'
 
 /**
  * `infrastruttura: true` quando il controllo non è riuscito a girare (server giù, browser
@@ -41,7 +42,8 @@ export async function controllaSalute(opz: OpzioniSalute): Promise<EsitoSalute> 
   let fase: 'ingresso' | 'ramo' = 'ingresso'
   let browser: Awaited<ReturnType<typeof chromium.launch>> | null = null
   try {
-    browser = await chromium.launch()
+    // Il seme proposto gira in questo browser: niente segreti nel suo ambiente (vedi ambiente.ts).
+    browser = await chromium.launch({ env: ambienteBrowser(process.env) })
     const contesto = await browser.newContext({ viewport: { width: 1280, height: 800 } })
     const page = await contesto.newPage()
     page.setDefaultTimeout(ATTESA_NAVIGAZIONE_MS)

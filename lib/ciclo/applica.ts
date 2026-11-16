@@ -8,6 +8,7 @@ import { caricaLibrerie } from '../kernel/semi/librerie'
 import { validaSeme } from '../kernel/semi/validatore'
 import { dirLineage, dirRami, idValido } from '../kernel/semi/percorsi'
 import { controllaSalute } from './salute'
+import { ambienteTest } from './ambiente'
 import { registraGenerazione } from './registra'
 import { assicuraSonda } from './sonda'
 import { intestazione, marcaTempo, scriviNota } from './memoria'
@@ -60,19 +61,22 @@ const SEGNALI = { SIGINT: 130, SIGTERM: 143, SIGHUP: 129 } as const
  * `npm test` nella cartella del progetto: true se esce con 0, false se fallisce. Rifiuta (test
  * non eseguibili) se non parte o se supera `timeoutMs`: in quel caso l'intero gruppo di processi
  * (npm e vitest) viene ucciso con SIGKILL, come all'uscita del processo padre. L'output va su
- * stderr, perché lo stdout dei comandi del ciclo è riservato al JSON dell'esito.
+ * stderr, perché lo stdout dei comandi del ciclo è riservato al JSON dell'esito. L'ambiente è
+ * quello del processo senza i segreti dell'esecutore (`ambienteTest`): la proposta è installata.
  */
 export function eseguiNpmTest(
   {
     cwd = process.cwd(),
     timeoutMs = TIMEOUT_TEST_MS,
     comando = ['npm', ['test']],
-  }: { cwd?: string; timeoutMs?: number; comando?: [string, string[]] } = {}
+    // Il cast solo per i tipi di Next, che rendono obbligatorio NODE_ENV in ProcessEnv.
+    env = ambienteTest(process.env) as NodeJS.ProcessEnv,
+  }: { cwd?: string; timeoutMs?: number; comando?: [string, string[]]; env?: NodeJS.ProcessEnv } = {}
 ): Promise<boolean> {
   return new Promise((resolve, reject) => {
     // Gruppo di processi proprio: un solo kill raggiunge anche i figli di npm.
     const figlio = spawn(comando[0], comando[1], {
-      cwd, stdio: ['ignore', 'pipe', 'pipe'], env: process.env, detached: true,
+      cwd, stdio: ['ignore', 'pipe', 'pipe'], env, detached: true,
     })
     const uccidi = () => {
       if (figlio.pid === undefined || figlio.exitCode !== null || figlio.signalCode !== null) return
