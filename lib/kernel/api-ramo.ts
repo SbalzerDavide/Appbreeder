@@ -2,8 +2,9 @@ import type { Client } from '@libsql/client'
 import { getBranch } from './branches'
 import {
   ErroreDocumenti, creaDocumento, leggiDocumento, aggiornaDocumento,
-  incrementaCampo, elencaDocumenti,
+  incrementaCampo, elencaDocumenti, type Limiti,
 } from './documenti'
+import { creaLimitatoreScritture, type LimitatoreScritture } from './limite-scritture'
 
 export type RichiestaRamo = {
   metodo: 'GET' | 'POST' | 'PATCH'
@@ -16,6 +17,10 @@ export type RichiestaRamo = {
   userId: string | null
 }
 export type RispostaRamo = { stato: number; corpo: unknown }
+export type OpzioniApiRamo = { limitatore?: LimitatoreScritture; limiti?: Limiti }
+
+// Unico per processo: le route condividono lo stesso conteggio di scritture.
+const limitatoreDefault = creaLimitatoreScritture()
 
 const err = (stato: number, errore: string): RispostaRamo => ({ stato, corpo: { errore } })
 
@@ -27,16 +32,20 @@ function oggetto(v: unknown): Record<string, unknown> | null {
   return typeof v === 'object' && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : null
 }
 
-export async function gestisciApiRamo(db: Client, r: RichiestaRamo): Promise<RispostaRamo> {
+export async function gestisciApiRamo(db: Client, r: RichiestaRamo, o: OpzioniApiRamo = {}): Promise<RispostaRamo> {
   if (r.metodo !== 'GET' && r.metodo !== 'POST' && r.metodo !== 'PATCH') {
     return err(405, 'metodo_non_consentito')
   }
   if (r.userId === null) return err(401, 'non_autenticato')
+  // Ogni POST/PATCH consuma un gettone, prima di toccare il database.
+  if (r.metodo !== 'GET' && !(o.limitatore ?? limitatoreDefault).consenti(`${r.userId}\u0000${r.ramo}`)) {
+    return err(429, 'troppe_richieste')
+  }
   const ramo = await getBranch(db, r.ramo)
   if (!ramo || ramo.status !== 'alive') return err(404, 'non_trovato')
 
   const userId = r.userId
-  const k = { ramo: r.ramo, collezione: r.collezione, userId }
+  const k = { ramo: r.ramo, collezione: r.collezione, userId, limiti: o.limiti }
   const corpo = oggetto(r.corpo)
   try {
     if (r.doc === undefined) {

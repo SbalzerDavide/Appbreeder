@@ -32,14 +32,13 @@ test('la telemetria è iniettata (beacon presente nel documento)', async ({ page
   await registra(page, 'beacon', { sesso: 'F', eta: '45-54', formazione: 'diploma', professione: 'istruzione' })
   await enterAliveBranch(page)
 
-  // Attendiamo la risposta del server al beacon di telemetria: attivarne l'invio
-  // mentre la pagina è ancora montata (non su navigazione) rende deterministica la
-  // cattura della risposta. Il cliente fa flush automatico al raggiungere 20 eventi
-  // in coda, quindi produciamo abbastanza click da superare la soglia.
+  // Un solo click e nessuna navigazione: il cliente invia la coda entro 5 s (invio
+  // periodico), che è ciò su cui conta il gate di salute del Piano 2 (POST entro 20 s).
   const resPromise = page.waitForResponse(
-    (res) => res.url().includes('/api/telemetry') && res.request().method() === 'POST'
+    (res) => res.url().includes('/api/telemetry') && res.request().method() === 'POST',
+    { timeout: 20_000 },
   )
-  for (let i = 0; i < 20; i++) await page.getByTestId('esempio-campo').click()
+  await page.getByTestId('esempio-campo').click()
   const res = await resPromise
 
   // Il corpo del beacon viaggia come Blob di navigator.sendBeacon e non è ispezionabile

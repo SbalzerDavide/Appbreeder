@@ -3,10 +3,13 @@ import type { Client } from '@libsql/client'
 import { makeTestDb } from './helpers/testdb'
 import { initSchema } from '@/lib/kernel/db'
 import { gestisciApiRamo } from '@/lib/kernel/api-ramo'
+import { creaLimitatoreScritture, type LimitatoreScritture } from '@/lib/kernel/limite-scritture'
 
 let client: Client
 let cleanup: () => void
+let limitatore: LimitatoreScritture
 beforeEach(async () => {
+  limitatore = creaLimitatoreScritture()
   process.env.SESSION_SECRET = 'segreto-di-test-lungo'
   ;({ client, cleanup } = await makeTestDb())
   await initSchema(client)
@@ -23,8 +26,8 @@ afterEach(() => cleanup())
 
 type Doc = { id: string; dati: Record<string, unknown> }
 const base = { ramo: 'r', collezione: 'note', userId: 'u1' as string | null }
-const chiama = (r: Record<string, unknown>) =>
-  gestisciApiRamo(client, { metodo: 'GET', ...base, ...r } as Parameters<typeof gestisciApiRamo>[1])
+const chiama = (r: Record<string, unknown>, o: Parameters<typeof gestisciApiRamo>[2] = {}) =>
+  gestisciApiRamo(client, { metodo: 'GET', ...base, ...r } as Parameters<typeof gestisciApiRamo>[1], { limitatore, ...o })
 
 describe('gestisciApiRamo', () => {
   it('POST crea → 201, GET singolo → 200, 404 se assente', async () => {
@@ -98,5 +101,33 @@ describe('gestisciApiRamo', () => {
   it('metodi fuori contratto → 405', async () => {
     expect(await chiama({ metodo: 'DELETE', doc: 'k' })).toEqual({ stato: 405, corpo: { errore: 'metodo_non_consentito' } })
     expect((await chiama({ metodo: 'PUT' })).stato).toBe(405)
+  })
+
+  it('frequenza di scrittura: oltre la raffica → 429 troppe_richieste, poi si ricarica; GET non conta', async () => {
+    let t = 1_000_000
+    const lim = creaLimitatoreScritture({ raffica: 3, ricaricaAlSecondo: 2, ora: () => t })
+    const scrivi = (userId = 'u1', ramo = 'r') =>
+      chiama({ metodo: 'POST', doc: 'k', azione: 'incrementa', corpo: { campo: 'n', delta: 1 }, userId, ramo }, { limitatore: lim })
+    for (let i = 0; i < 3; i++) expect((await scrivi()).stato).toBe(200)
+    expect(await scrivi()).toEqual({ stato: 429, corpo: { errore: 'troppe_richieste' } })
+    expect((await chiama({ metodo: 'PATCH', doc: 'k', corpo: { campi: { a: 1 } } }, { limitatore: lim })).stato).toBe(429)
+    expect((await chiama({ metodo: 'POST', corpo: { dati: {} } }, { limitatore: lim })).stato).toBe(429)
+    expect((await chiama({ doc: 'k' }, { limitatore: lim })).stato).toBe(200)
+    // altro utente: secchio separato
+    expect((await scrivi('u2')).stato).toBe(200)
+    t += 500 // +1 gettone
+    expect((await scrivi()).stato).toBe(200)
+    expect((await scrivi()).stato).toBe(429)
+    const doc = await chiama({ doc: 'k' }, { limitatore: lim })
+    expect((doc.corpo as { documento: Doc }).documento.dati).toEqual({ n: 5 })
+  })
+
+  it('limiti di collezioni e campo non numerico → 413 pieno e 400 non_valido', async () => {
+    const o = { limiti: { maxCollezioni: 1 } }
+    expect((await chiama({ metodo: 'POST', corpo: { dati: { s: 'x' }, id: 'k' } }, o)).stato).toBe(201)
+    expect(await chiama({ metodo: 'POST', collezione: 'altra', corpo: { dati: {} } }, o))
+      .toEqual({ stato: 413, corpo: { errore: 'pieno' } })
+    expect(await chiama({ metodo: 'POST', doc: 'k', azione: 'incrementa', corpo: { campo: 's', delta: 1 } }, o))
+      .toEqual({ stato: 400, corpo: { errore: 'non_valido' } })
   })
 })

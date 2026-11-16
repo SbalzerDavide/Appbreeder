@@ -55,7 +55,8 @@ Queste regole non sono tutte verificabili dal validatore, ma valgono quanto le a
   documenti condivisi (`dati.*`), che chiunque nel ramo può scrivere. `innerHTML` è accettabile
   solo per markup scritto dal seme stesso, senza dati degli utenti dentro.
 - **Non toccare il kernel**: niente riferimenti a `Esperimento`, `__ESPERIMENTO` o ad altri interni
-  dello script iniettato; non ridefinire né mascherare `ramo` (niente `var`/`let`/`const ramo` né
+  dello script iniettato (il validatore rifiuta `__ESPERIMENTO` ovunque e `Esperimento` usato da
+  codice; la parola nel testo visibile è libera); non ridefinire né mascherare `ramo` (niente `var`/`let`/`const ramo` né
   parametri chiamati `ramo`), non sovrascrivere `fetch`, `history` o i listener globali.
 - **Il blocco di dichiarazione è uno `<script type="application/json" id="seme">` di primo
   livello**, il primo `<script>` del `<head>`: non dentro `<svg>`, `<math>` o `<template>`. Ce
@@ -98,7 +99,7 @@ Ogni documento restituito ha questa forma:
 | `ramo.leggi(collezione, id)` | → il documento, oppure `null` se non esiste. |
 | `ramo.crea(collezione, dati, id?)` | → il documento creato. `autore` = chi crea, immutabile. Senza `id` l'engine ne genera uno. Con `id` esplicito la creazione **fallisce se l'id esiste già** (errore `esiste`): è il mattone per le regole «uno a testa», per esempio `ramo.crea('voti', { scelta: 2 }, ramo.io())`. |
 | `ramo.aggiorna(collezione, id, campi)` | → il documento aggiornato. **Chiunque** nel ramo può aggiornare qualunque documento (lo stato è condiviso: celle, voti, posizioni). Unisce i campi al documento esistente, non lo sostituisce (unione superficiale: un campo che contiene un oggetto viene rimpiazzato per intero). `autore` non cambia; `modificato_da` e `modificato_a` sì. Su un id che non esiste fallisce con `non_trovato`. |
-| `ramo.incrementa(collezione, id, campo, delta?)` | → il documento aggiornato. Somma `delta` (default 1, anche negativo o decimale) a un campo numerico, in modo **atomico** sul server: nessun incremento si perde sotto scritture concorrenti. Se il documento non esiste lo crea con `{ [campo]: delta }`. Per contatori, punteggi, voti. |
+| `ramo.incrementa(collezione, id, campo, delta?)` | → il documento aggiornato. Somma `delta` (default 1, anche negativo o decimale) a un campo numerico, in modo **atomico** sul server: nessun incremento si perde sotto scritture concorrenti. Se il documento non esiste lo crea con `{ [campo]: delta }`; un campo assente o `null` parte da 0. Su un campo che contiene altro (testo, booleano, oggetto) fallisce con `non_valido` e non tocca il documento. Per contatori, punteggi, voti. |
 | `ramo.io()` | → (sincrono) l'identificativo opaco di chi sta guardando, lo stesso che compare come `autore` nei suoi documenti. |
 | `ramo.locale.get(chiave)` / `.set(chiave, valore)` / `.remove(chiave)` | Stato **individuale** di questo browser (sincrono): preferenze, «ho già visto l'intro», bozze. I valori sono serializzati in JSON; `get` restituisce `null` se la chiave manca. Le chiavi sono separate per ramo automaticamente. |
 
@@ -106,9 +107,14 @@ Ogni documento restituito ha questa forma:
 Un seme che vuole «nascondere» qualcosa lo marca nei dati (per esempio `{ nascosto: true }`) e lo
 filtra nell'interfaccia.
 
-**Concorrenza**: l'ultima scrittura vince. Per contatori e punteggi usa sempre `incrementa`, mai
-`leggi` + `aggiorna`. Per dati che più persone modificano insieme preferisci un documento per
-cella o per voce invece di un unico documento grande.
+**Concorrenza**: `aggiorna` fonde i campi con l'ultima scrittura che vince **campo per campo**:
+due persone che aggiornano insieme campi diversi dello stesso documento li vedono salvati
+entrambi; se aggiornano lo stesso campo resta il valore dell'ultima. `incrementa` è atomico e non
+perde mai un incremento, anche mescolato ad `aggiorna` sullo stesso documento. Per contatori e
+punteggi usa sempre `incrementa`, mai `leggi` + `aggiorna` (il valore letto può essere già
+vecchio quando lo riscrivi). Per dati che più persone modificano insieme preferisci comunque un
+documento per cella o per voce invece di un unico documento grande: resta piccolo, e il valore di
+un campo conteso non dipende da chi scrive per ultimo.
 
 **Permessi**: l'API non impone che solo l'autore modifichi un documento. Se il seme vuole questa
 regola, la fa rispettare nella propria interfaccia (per esempio mostrando il pulsante «modifica»
@@ -121,18 +127,25 @@ solo quando `documento.mio` è vero).
 - nome del campo di `incrementa`: lettere, cifre e `_`, da 1 a 40 caratteri;
 - `dati` e `campi` devono essere oggetti JSON (non array, non valori semplici);
 - un documento serializzato non supera 16 384 byte;
-- una collezione non supera 10 000 documenti.
+- una collezione non supera 10 000 documenti;
+- un ramo non supera 100 collezioni distinte;
+- frequenza di scrittura: ogni persona ha una riserva di 30 scritture (`crea`, `aggiorna`,
+  `incrementa`) per ramo, che si ricarica di 10 al secondo. Le letture non contano. Un seme che
+  scrive a ogni frame o a ogni movimento del mouse finisce in `troppe_richieste`: scrivi a evento
+  (click, invio, fine trascinamento), non in un ciclo.
 
 **Errori**: una Promise rifiutata porta un `Error` con la proprietà `.codice`:
 
 | `.codice` | Quando |
 |---|---|
-| `non_valido` | nome di collezione, id o campo fuori formato; `dati` non è un oggetto; opzioni di `elenca` non valide |
+| `non_valido` | nome di collezione, id o campo fuori formato; `dati` non è un oggetto; opzioni di `elenca` non valide; `incrementa` su un campo che non contiene un numero |
 | `esiste` | `crea` con un `id` già usato nella collezione |
 | `non_trovato` | `aggiorna` su un documento che non esiste (o ramo non più vivo) |
 | `troppo_grande` | il documento supererebbe 16 384 byte |
-| `pieno` | la collezione ha già 10 000 documenti |
+| `pieno` | la collezione ha già 10 000 documenti, oppure si crea una collezione nuova in un ramo che ne ha già 100 |
+| `troppe_richieste` | troppe scritture ravvicinate (HTTP 429): aspetta un momento e riprova, e diradale |
 | `non_autenticato` | la sessione è scaduta: chiedi di ricaricare la pagina |
+| `http_<stato>` | errore del server senza codice del kernel (per esempio `http_500`): riprova più tardi |
 
 Gestisci sempre il rifiuto (`.catch`) e mostra un messaggio breve e comprensibile: un'azione che
 fallisce in silenzio è attrito.

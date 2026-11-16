@@ -189,6 +189,22 @@ describe('creaOggettoRamo', () => {
     const ramo = creaOggettoRamo({ ramo: 'blu', io: 'abc' }, f)
     await expect(ramo.crea('voci', {}, 'a')).rejects.toMatchObject({ codice: 'esiste' })
   })
+  it('errore senza codice del kernel (5xx, 405, corpo non JSON): codice http_<stato>', async () => {
+    const testo = vi.fn(() => Promise.resolve(new Response('<html>errore</html>', { status: 502 })))
+    await expect(creaOggettoRamo({ ramo: 'blu', io: 'abc' }, testo).crea('voci', {}))
+      .rejects.toMatchObject({ codice: 'http_502', status: 502, message: 'http_502' })
+    const vuoto = vi.fn(() => risposta(405, {}))
+    await expect(creaOggettoRamo({ ramo: 'blu', io: 'abc' }, vuoto).aggiorna('voci', 'a', {}))
+      .rejects.toMatchObject({ codice: 'http_405', status: 405 })
+    const nullo = vi.fn(() => risposta(500, null))
+    await expect(creaOggettoRamo({ ramo: 'blu', io: 'abc' }, nullo).leggi('voci', 'a'))
+      .rejects.toMatchObject({ codice: 'http_500' })
+  })
+  it('429: rifiuta con codice troppe_richieste come gli altri errori', async () => {
+    const f = vi.fn(() => risposta(429, { errore: 'troppe_richieste' }))
+    await expect(creaOggettoRamo({ ramo: 'blu', io: 'abc' }, f).incrementa('punti', 'p', 'n'))
+      .rejects.toMatchObject({ codice: 'troppe_richieste', status: 429 })
+  })
   it('leggi: null su 404; elenca passa i parametri; aggiorna usa PATCH', async () => {
     const f = vi.fn((url: string) =>
       url.endsWith('/zz') ? risposta(404, { errore: 'non_trovato' }) : risposta(200, { documenti: [], documento: {} }))
@@ -292,6 +308,31 @@ describe('avvia', () => {
     b.dispatchEvent(new MouseEvent('click', { bubbles: true }))
     expect(beacon).toHaveBeenCalledTimes(1)
     expect(JSON.parse(await (beacon.mock.calls[0][1] as Blob).text()).events).toHaveLength(20)
+  })
+
+  it('invio periodico: la coda parte entro 5 s anche sotto i 20 eventi; ferma() smette', async () => {
+    vi.useFakeTimers()
+    try {
+      E.avvia(); E.avvia() // idempotente: un solo timer
+      document.getElementById('b')!.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      vi.advanceTimersByTime(4999)
+      expect(beacon).not.toHaveBeenCalled()
+      vi.advanceTimersByTime(1)
+      expect(beacon).toHaveBeenCalledTimes(1)
+      expect((await leggiBlob()).map((e) => e.type)).toEqual(['pageview', 'click'])
+      // coda vuota: nessun invio a vuoto
+      vi.advanceTimersByTime(5000)
+      expect(beacon).toHaveBeenCalledTimes(1)
+      document.getElementById('b')!.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      E.ferma() // svuota la coda una volta e smonta il timer
+      expect(beacon).toHaveBeenCalledTimes(2)
+      document.getElementById('b')!.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      vi.advanceTimersByTime(60_000)
+      expect(beacon).toHaveBeenCalledTimes(2)
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('ramo è definito solo se __ESPERIMENTO è impostato prima di avvia()', () => {

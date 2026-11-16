@@ -5,6 +5,9 @@
   'use strict'
 
   var INTERACTIVE_SELECTOR = 'button, a, label, summary, [role="button"]'
+  // Invio periodico: gli eventi in coda partono entro FLUSH_MS anche senza 20 eventi né
+  // pagehide (le schede mobili uccise in background non emettono pagehide).
+  var FLUSH_MS = 5000
   var MAX_CLICK_TEXT = 120
   var MAX_INPUT_TEXT = 2000
 
@@ -118,9 +121,13 @@
       return doFetch(base + percorso, init).then(function (res) {
         return res.json().catch(function () { return {} }).then(function (json) {
           if (res.ok) return json
+          if (!json || typeof json !== 'object') json = {}
           if (accettaNonTrovato && res.status === 404 && json.errore === 'non_trovato') return null
-          var err = new Error(json.errore || 'http_' + res.status)
-          err.codice = json.errore
+          // Codice sempre definito: quello del kernel (anche 429 troppe_richieste) o http_<stato>
+          // per risposte senza corpo JSON (5xx, 405 di piattaforma...).
+          var codice = (typeof json.errore === 'string' && json.errore) || 'http_' + res.status
+          var err = new Error(codice)
+          err.codice = codice
           err.status = res.status
           throw err
         })
@@ -231,6 +238,7 @@
       push({ type: 'error', text: ev.message ? String(ev.message).slice(0, 120) : undefined })
     })
     var heartbeat = setInterval(function () { push({ type: 'heartbeat' }) }, 15000)
+    var invioPeriodico = setInterval(flush, FLUSH_MS)
     ascolta(document, 'visibilitychange', function () { if (document.hidden) flush() })
     ascolta(g, 'pagehide', flush)
 
@@ -255,6 +263,7 @@
 
     return function () {
       clearInterval(heartbeat)
+      clearInterval(invioPeriodico)
       disfa.forEach(function (f) { f() })
       flush()
     }
