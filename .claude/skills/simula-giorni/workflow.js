@@ -1,9 +1,9 @@
 export const meta = {
   name: 'simula-giorni',
-  description: 'Simula N giorni virtuali di utilizzo (e opzionalmente evoluzione) del ramo vivo',
+  description: 'Simula N giorni virtuali di utilizzo e, di notte, il ciclo evolutivo del nucleo (estrai, digest e proposta, applica, fork, archivia)',
 }
 
-// args attesi (vedi SKILL.md): { days, mode, projectDir, simDir, baseUrl, inviteCode }
+// args attesi (vedi SKILL.md): { days, mode, projectDir, simDir, baseUrl, inviteCode, modello? }
 // Tollera args arrivati come stringa JSON invece che come oggetto.
 let A = args
 if (typeof A === 'string') { try { A = JSON.parse(A) } catch { A = null } }
@@ -14,22 +14,25 @@ const PROJ = A.projectDir
 const SIM = A.simDir
 const BASE = A.baseUrl || 'http://localhost:3000'
 const INVITE = A.inviteCode
+// Modello registrato in ogni generazione (`--modello` dei comandi del ciclo).
+const MODELLO = A.modello || 'claude-sonnet-5-5'
 if (!PROJ || !SIM || !INVITE) throw new Error('args.projectDir, args.simDir e args.inviteCode sono obbligatori')
-const DB = PROJ + '/local-kernel.db'
-const LINEAGE = PROJ + '/lineage'
-const COLOR_POOL = ['blu', 'verde', 'giallo']
+const SOGLIA_ARCHIVIO = 7
 
+// Personas definite per TRATTI (ritmo, propensione, reazione all'attrito, lobby), mai per gli
+// elementi di un seme: l'app evolve e cambia seme, la persona deve sapersi orientare in
+// qualunque pagina. Demografie coerenti con le righe users del DB kernel.
 const PERSONAS = {
-  marta_b:   { pin: '4471', brief: "Scrittrice (F, 25-34, creativa). Viene per il campo di testo: frasi lunghe e personali, riscritture. Se il testo persiste tra visite lo nota e ci costruisce sopra come un diario. Ignora quasi il resto. In lobby abitudinaria (resta sul ramo di sempre)." },
-  luca_g:    { pin: '8802', brief: "Tecnico IT curioso ma frettoloso: visite brevi 10-20s, testa le novità in modo sistematico (click, comandi brevi tipo 'help'/'test' nel campo, drag). Se una novità lo incuriosisce resta fino a 40s, altrimenti bounce. In lobby prova volentieri il ramo nuovo." },
-  anna55:    { pin: '1955', brief: "Poco tecnologica (F, 55-64). Se l'app le risponde in modo chiaro esplora con calma, click lenti. Se qualcosa la confonde: rage click e uscita. In lobby sceglie il rosso (le è familiare)." },
-  piero_k:   { pin: '7231', brief: "Manager frettolosissimo: bounce sotto i 15s. Solo se qualcosa cattura l'attenzione nei primi 5 secondi resta fino a 30s. In lobby clicca la prima card che vede." },
-  giada_z:   { pin: '2006', brief: "Studentessa 18-24, l'utente più fedele: sessioni 40-70s, gioca con tutto, soprattutto drag e novità visive/ludiche. Scrive messaggi brevi informali. Premia le novità giocose. In lobby prova sempre il ramo nuovo." },
-  tom_tom:   { pin: '3141', brief: "Dottorando riflessivo: osserva a lungo prima di agire, poi scrive testi lunghi e analitici nel campo. Sessioni 50-75s. Le gimmick lo lasciano freddo. In lobby abitudinario." },
-  silvia_m:  { pin: '6640', brief: "Essenziale (sanità, 35-44): 20-30s, poche azioni mirate, una parola nel campo, dà una chance alle novità senza entusiasmo. In lobby abitudinaria." },
-  roberto_v: { pin: '1948', brief: "65+, lento, desktop-first: doppi click, pause lunghe (8-15s), una parola digitata lentamente. Se l'interfaccia si complica si perde: click a vuoto e uscita anticipata. In lobby sceglie il rosso." },
-  fede_nc:   { pin: '9345', brief: "Artista (18-24): usa quasi solo l'elemento trascinabile o ciò che di visivo/manipolabile trova, disegna traiettorie. Ignora testo e bottoni. In lobby segue l'istinto estetico (alterna i rami)." },
-  chiara_p:  { pin: '5872', brief: "Scettica osservatrice: quasi passiva, 1-2 click in tutto, lunghi silenzi. Si sblocca solo davanti a qualcosa di davvero utile o intrigante. In lobby indecisa, sceglie a caso." },
+  marta_b:   { pin: '4471', brief: "Scrittrice (F, 25-34, creativa). Cerca ovunque un modo di esprimersi a parole: se c'è un campo di testo scrive frasi lunghe e personali, le rilegge e le riscrive. Se ciò che scrive resta e ritrova le tracce delle visite precedenti, ci costruisce sopra come un diario. Senza un canale di scrittura si annoia presto. In lobby abitudinaria: torna al ramo dell'ultima volta." },
+  luca_g:    { pin: '8802', brief: "Tecnico IT curioso ma frettoloso (M, 35-44): visite brevi 10-20s, prova ogni elemento interattivo in modo sistematico per capire come funziona (click ripetuti, comandi brevi tipo 'help'/'test' se c'è un campo). Se una novità lo incuriosisce resta fino a 40s, altrimenti bounce. In lobby prova il ramo cambiato di più dall'ultima volta." },
+  anna55:    { pin: '1955', brief: "Poco tecnologica (F, 55-64). Se l'app le fa capire subito cosa fare esplora con calma, click lenti, e scrive volentieri due righe semplici se può. Se qualcosa la confonde o non risponde: rage click e uscita. In lobby sceglie la card che le sembra più semplice e familiare." },
+  piero_k:   { pin: '7231', brief: "Manager frettolosissimo (M, 45-54): bounce sotto i 15s. Solo se qualcosa cattura l'attenzione nei primi 5 secondi resta fino a 30s e fa un paio di azioni. In lobby clicca la prima card che vede." },
+  giada_z:   { pin: '2006', brief: "Studentessa (F, 18-24), l'utente più fedele: sessioni 40-70s, gioca con tutto ciò che reagisce, soprattutto novità visive e ludiche. Se può scrivere, scrive messaggi brevi e informali, anche commenti su cosa le piace. Premia le novità giocose. In lobby prova sempre il ramo nuovo o cambiato." },
+  tom_tom:   { pin: '3141', brief: "Dottorando riflessivo (M, 25-34): osserva a lungo e scorre tutta la pagina prima di agire, poi interviene in modo ponderato; se può scrivere, testi lunghi e analitici. Sessioni 50-75s. Le trovate superficiali lo lasciano freddo. In lobby abitudinario." },
+  silvia_m:  { pin: '6640', brief: "Essenziale (F, 35-44, sanità): 20-30s, poche azioni mirate, una parola se c'è da scrivere; dà una chance alle novità senza entusiasmo. In lobby abitudinaria." },
+  roberto_v: { pin: '1948', brief: "65+ (M), lento, desktop-first: doppi click, pause lunghe (8-15s), digita lentamente poche parole. Se l'interfaccia si complica o i bersagli sono piccoli si perde: click a vuoto e uscita anticipata. In lobby sceglie la card che gli sembra più leggibile." },
+  fede_nc:   { pin: '9345', brief: "Artista (18-24, design): ignora testo e bottoni etichettati, cerca ciò che è visivo e manipolabile (trascinare, disegnare, comporre, colorare) e ci passa il tempo creando forme. Se la pagina non offre nulla di visivo esce presto. In lobby segue l'istinto estetico dello screenshot (alterna i rami)." },
+  chiara_p:  { pin: '5872', brief: "Scettica osservatrice (25-34, impiegata): quasi passiva, legge e scorre, 1-2 click in tutto, lunghi silenzi. Si sblocca solo davanti a qualcosa di davvero utile o intrigante. In lobby indecisa, sceglie a caso." },
 }
 
 // Calendario deterministico: d è l'indice del giorno in QUESTA corsa (1-based), wd il giorno della settimana (1=lun).
@@ -53,7 +56,7 @@ function rosterFor(d) {
 
 const RECIPE = [
   'AMBIENTE (fatti; non toccare nulla oltre a quanto indicato):',
-  '- App Next.js GIA in esecuzione su ' + BASE + ' (dev server con hot reload). Non avviarla, fermarla o riavviarla mai.',
+  '- App Next.js GIA in esecuzione su ' + BASE + ' (server di produzione, next start). Non avviarla, fermarla, buildarla o riavviarla mai. Le pagine dei rami sono servite a ogni richiesta: le mutazioni notturne sono gia visibili senza riavvio.',
   '- VIETATO: leggere o modificare i sorgenti del progetto (' + PROJ + '), toccare il database, usare npm. Conosci l\'app SOLO attraverso il browser: e un esperimento di evoluzione automatica e la tua ignoranza del codice e parte del metodo.',
   '- Playwright disponibile: scrivi lo script in ' + SIM + '/run-dayN-gK.mjs (N=giorno, K=tuo gruppo) e lancialo con node. Import:',
   '    import { createRequire } from "node:module"',
@@ -61,7 +64,7 @@ const RECIPE = [
   '    const { chromium } = require("playwright")',
   '- PROFILI PERSISTENTI: ogni utente ha (o avra) uno storageState in ' + SIM + '/profiles/<nickname>.json. Se il file esiste: browser.newContext({ storageState: path }) — l\'utente ha cookie di sessione valido e il localStorage delle visite precedenti. Se non esiste o la sessione risulta scaduta (si finisce su /invito o /login): context fresco, goto "' + BASE + '/?invite=' + INVITE + '", poi goto "' + BASE + '/login", compila input[name="nickname"] e input[name="pin"], submit. TUTTI gli utenti sono GIA registrati: non registrare mai nessuno.',
   '- FINE di OGNI sessione (obbligatorio): page.goto("about:blank") → waitForTimeout(800) → context.storageState({ path: <path profilo> }) → context.close(). Il goto flusha il beacon di telemetria; lo storageState conserva cookie e localStorage per i giorni successivi.',
-  '- Arrivo in app: goto "' + BASE + '/" → con un solo ramo vivo si atterra su /b/<id>; con piu rami compare la LOBBY (titolo "Scegli", una card-bottone per ramo): scegli il ramo secondo la persona.',
+  '- Arrivo in app: goto "' + BASE + '/" → con un solo ramo vivo si atterra su /b/<id>; con piu rami compare la LOBBY (/lobby, titolo "Scegli"): ogni ramo e una card-link a[href^="/b/"] con nome, generazione e anteprima. Scegli la card secondo la persona e cliccala (non digitare l\'URL del ramo).',
   '- L\'APP EVOLVE OGNI NOTTE: la pagina di oggi puo essere diversa da ieri. Prima di scrivere lo script, osserva davvero il DOM di oggi (page.content() o screenshot con un context usa-e-getta) e adatta il comportamento della persona a cio che trovi: premia con piu engagement le novita che servono alla persona, punisci con disinteresse o uscita cio che la confonde. Se la pagina e rotta (errore, pagina bianca): e un dato — la persona si frustra e se ne va; non tentare MAI di aggiustare nulla.',
   '- Ritmo umano: pause 400-2500ms tra azioni, digitazione 60-150ms/carattere. Sessioni tra 8 e 50 secondi (i bounce anche meno). L\'intera esecuzione deve stare sotto ~4 minuti: piu sessioni dello stesso utente vanno in sequenza riusando il profilo.',
 ].join('\n')
@@ -76,87 +79,84 @@ function interactionPrompt(day, entries, groupIdx) {
     '\n\nOUTPUT finale (max 8 righe, italiano): per ogni utente — cosa ha trovato oggi, cosa ha fatto, reazione (soddisfatto/indifferente/frustrato), eventuali errori dell\'app visti.'
 }
 
-function digestPrompt(runDay) {
-  return 'Sei il digest notturno + agente di evoluzione dell\'esperimento experiment_loop (giorno ' + runDay + ' di ' + DAYS + ' di questa corsa; tempo compresso). Usa Bash con sqlite3 e la lettura dei file. NON modificare NESSUN file tranne lo stato indicato al punto 4. NON toccare il codice dei rami: oggi proponi soltanto.\n\n' +
-  'AMBIENTE:\n' +
-  '- DB kernel (sqlite): ' + DB + ' (tabelle: users, sessions, events, branches, generations).\n' +
-  '- Stato simulazione: ' + SIM + '/state.json → { day, lastDigestTs, branchLastActive }. Il GIORNO ASSOLUTO di oggi = state.day + 1 (il contatore sopravvive tra le corse: usalo per tutto, non il giorno di corsa). Finestra di oggi = eventi con created_at > lastDigestTs.\n' +
-  '- Codice dei rami (leggibile): ' + PROJ + '/app/b/<id>/. Registro: ' + LINEAGE + '/<id>/gen-<n>/changelog.md — leggi il piu recente per il confronto con la generazione precedente.\n' +
-  '- ESCLUDI SEMPRE l\'utente con nickname hc_probe (sonda di health check) da ogni statistica.\n' +
-  '- Eventi: type in (pageview, click, input, scroll, heartbeat, error). Per input la lunghezza e json_extract(meta, \'$.len\') e il testo NON e mai disponibile (privacy: solo lunghezze). text dei click = etichetta UI. path distingue pagine kernel (/, /register, /login, /lobby) dalle pagine ramo (/b/<id>): per l\'uso degli elementi conta SOLO path = /b/<id>. Statistiche lobby su path=/lobby.\n' +
-  '- Sessioni attive del giorno = session_id distinti con eventi nella finestra (cookie persistente: una riga di sessione puo vivere piu giorni). Durata: max(client_ts)-min(client_ts) nella finestra per session_id; heartbeat = 15s di permanenza ciascuno.\n\n' +
-  'COMPITI in ordine:\n' +
-  '1. Per OGNI ramo con branches.status=alive calcola il digest della finestra: sessioni attive e utenti distinti; uso per elemento (click per selettore; input: volume e len max per utente); permanenza e heartbeat; errori JS (type=error: riporta i testi, sono oro); frustrazione (>=5 click stesso selettore in <5s, sessioni <15s); segmentazione demografica dei segnali principali (join users su age_band/profession); se >1 ramo vivo: distribuzione delle scelte in lobby (fitness macro); confronto con la generazione precedente (elementi nuovi usati o ignorati, engagement su/giu); GENI PREMIATI: elenca gli elementi con engagement dominante o in crescita, o con reazioni testuali positive, in almeno 2 delle ultime notti (consulta i changelog recenti del lineage, non solo l\'ultimo).\n' +
-  '2. Soglia per ramo: sessioni attive >= 3 E utenti distinti >= 2 → il ramo evolve stanotte; sotto soglia salta il turno (changelog=null, proposal=null).\n' +
-  '3. Per ogni ramo sopra soglia, leggi il codice ATTUALE del ramo e scrivi la proposta di evoluzione rispettando la COSTITUZIONE: modifichi solo la cartella del ramo; niente dark pattern ingannevoli (sedurre si, ingannare no); niente contenuti dannosi o raccolta dati oltre il kernel; NESSUNA nuova dipendenza npm (vanilla o vendored); pagina <3s; comprensibile senza istruzioni; changelog onesto (cosa ho osservato / cosa cambio / perche); fork solo motivato da divergenza osservata nei dati. Vincoli ambiente: il DB Turso del ramo NON e disponibile → persistenza solo client-side (localStorage); non aggiungere tracking (la telemetria e gia iniettata dal kernel). La proposta DEVE contenere il contenuto COMPLETO di ogni file nuovo o modificato (blocchi di codice preceduti dal path esatto) piu l\'elenco esplicito di eventuali file da eliminare: un altro agente la applichera ALLA LETTERA senza interpretare. PRIORITA della notte: (a) se i dati mostrano frustrazione o errori reali, correggerli viene prima di tutto; (b) altrimenti, se il digest ha identificato un GENE PREMIATO da almeno 2 notti, l\'AMPLIFICAZIONE e il default di stanotte: proponi una mutazione piccola e reversibile che approfondisce quel gene — estenderlo, dargli piu spazio, rimuovere un suo limite che gli utenti raggiungono — massimo un gene amplificato per notte, mai un redesign; (c) "Nessuna modifica" resta una scelta legittima, ma solo se il changelog giustifica esplicitamente perche NESSUN gene premiato merita un\'amplificazione stanotte. Se osservi divergenza comportamentale REALE tra segmenti puoi chiedere il fork (forkRequested=true con motivazione); il fork duplica il ramo cosi com\'e.\n' +
-  '4. Aggiorna ' + SIM + '/state.json: day = state.day + 1 (giorno assoluto); lastDigestTs = timestamp ms di adesso (dopo aver letto gli eventi); branchLastActive[id] = giorno assoluto per ogni ramo con sessioni>0 oggi, conservando i valori esistenti degli altri.\n' +
-  '5. archiveRecommended: rami vivi con (giorno assoluto - branchLastActive[id]) >= 7.\n\n' +
-  'OUTPUT secondo lo schema: day (il giorno ASSOLUTO); aliveBranches (rami vivi ora); archiveRecommended; branches[] con {id, sessions, users, meetsThreshold, digest (markdown compatto), changelog, proposal, forkRequested, forkMotivation}; summary (2 righe).'
-}
+// --- La notte: il nucleo dell'engine ----------------------------------------------------------
+// I comandi deterministici li lancia un agente esecutore (engine/prompt/esegui.md); la parte
+// creativa (digest e proposta) la fa l'agente di engine/prompt/digest.md. Lo script non legge
+// file: conosce gli esiti solo dal JSON che i comandi stampano.
 
-function applyPrompt(absDay, b, forkColor) {
-  const forkStep = forkColor
-    ? '- FORK APPROVATO dalla pipeline (slot libero): DOPO aver applicato la proposta, cp -R ' + PROJ + '/app/b/' + b.id + ' ' + PROJ + '/app/b/' + forkColor + ' ; poi nel DB: INSERT INTO branches (id,status,parent_id,born_generation,current_generation,created_at) VALUES (\'' + forkColor + '\',\'alive\',\'' + b.id + '\',<N+1>,<N+1>,<ms adesso>); INSERT INTO generations (branch_id,number,model,changelog,status,created_at) VALUES (\'' + forkColor + '\',<N+1>,\'claude-sonnet-5\',\'fork da ' + b.id + ' alla generazione <N+1>. Motivo: ' + String(b.forkMotivation || '').replace(/'/g, ' ') + '\',\'alive\',<ms>); crea anche ' + LINEAGE + '/' + forkColor + '/gen-<N+1>/ con changelog.md e snapshot/. Imposta forkedTo="' + forkColor + '".'
-    : '- Nessun fork da eseguire (imposta forkedTo=null).'
-  return 'Sei la pipeline deterministica di applicazione dell\'esperimento experiment_loop (giorno virtuale ' + absDay + '). Applica ALLA LETTERA la proposta di evoluzione al ramo ' + b.id + ': sei il braccio, non la mente — niente modifiche di tua iniziativa. Poi esegui i gate e registra la generazione.\n\n' +
-  'AMBIENTE: progetto ' + PROJ + ' (Next.js dev server GIA attivo su ' + BASE + ' con hot reload: NON riavviarlo, NON buildare). DB sqlite: ' + DB + '. Registro: ' + LINEAGE + '. Playwright: import via createRequire("' + PROJ + '/package.json"). Utente sonda: nickname hc_probe, PIN 9999 — se il profilo ' + SIM + '/profiles/hc_probe.json non esiste, registralo via browser (' + BASE + '/?invite=' + INVITE + ' → form di /register: sex=altro, ageBand=25-34, education=altro, profession=altro, consenso spuntato) e salva lo storageState in quel path; altrimenti riusa il profilo.\n\n' +
-  'La generazione attuale N del ramo la leggi dal DB: sqlite3 ' + DB + ' "SELECT current_generation FROM branches WHERE id=\'' + b.id + '\';" — la nuova sara N+1.\n\n' +
-  'PASSI:\n' +
-  '1. Backup: cp -R ' + PROJ + '/app/b/' + b.id + ' ' + SIM + '/backup-day' + absDay + '-' + b.id + '\n' +
-  '2. Applica la proposta: scrivi i file ESATTAMENTE come nei blocchi di codice, solo dentro ' + PROJ + '/app/b/' + b.id + '/; elimina solo i file che la proposta dichiara esplicitamente da eliminare. VIETATO toccare qualsiasi path fuori da app/b/' + b.id + '/ e ' + LINEAGE + '/: se la proposta lo richiedesse, non farlo e segnalalo in note. Se la proposta dichiara "nessuna modifica al codice", salta i passi 2-3 e il ripristino: esegui solo health check, registro e DB (la generazione avanza comunque).\n' +
-  '3. Gate 1 — type check: cd ' + PROJ + ' && npx tsc --noEmit (exit 0 obbligatorio).\n' +
-  '4. Gate 2 — health check: mkdir -p ' + LINEAGE + '/' + b.id + '/gen-<N+1> ; con Playwright (profilo hc_probe) apri ' + BASE + '/b/' + b.id + ': la pagina deve renderizzare contenuto reale e non produrre pageerror; salva screenshot full page in ' + LINEAGE + '/' + b.id + '/gen-<N+1>/screenshot.png.\n' +
-  '5. Se un gate fallisce: ripristina il backup (rm -rf della cartella ramo + cp -R dal backup), verifica che npx tsc --noEmit torni pulito, NON aggiornare il DB, scrivi ' + LINEAGE + '/' + b.id + '/gen-<N+1>-scartata.md con il motivo, e rispondi con applied=false e gateFailure=<motivo conciso>.\n' +
-  '6. Se i gate passano: scrivi in ' + LINEAGE + '/' + b.id + '/gen-<N+1>/ i file digest.md (il digest sotto), changelog.md (il changelog sotto + riga finale "giorno virtuale ' + absDay + ', modello claude-sonnet-5") e snapshot/ (copia dei file del ramo). Poi DB: UPDATE branches SET current_generation=<N+1> WHERE id=\'' + b.id + '\'; INSERT INTO generations (branch_id, number, model, changelog, metrics_json, screenshot_path, status, created_at) VALUES (\'' + b.id + '\', <N+1>, \'claude-sonnet-5\', <changelog come stringa>, \'{"sessions":' + b.sessions + ',"users":' + b.users + '}\', <path screenshot>, \'alive\', <ms adesso>).\n' +
-  forkStep + '\n\n' +
-  'PROPOSTA DA APPLICARE:\n' + b.proposal + '\n\n' +
-  'CHANGELOG:\n' + b.changelog + '\n\n' +
-  'DIGEST DI RIFERIMENTO:\n' + b.digest + '\n\n' +
-  'OUTPUT secondo schema: {applied, newGeneration, gateFailure, forkedTo, note (max 3 righe)}.'
+const STATO = 'node .claude/skills/simula-giorni/stato.mjs'
+
+// Quoting POSIX per argomenti presi dal testo del digest (motivazione del fork).
+function shq(s) { return "'" + String(s).replace(/'/g, "'\\''") + "'" }
+
+const ESEGUI_SCHEMA = {
+  type: 'object',
+  required: ['risultati'],
+  properties: {
+    risultati: { type: 'array', items: { type: 'object' } },
+  },
 }
 
 const DIGEST_SCHEMA = {
   type: 'object',
-  required: ['day', 'aliveBranches', 'archiveRecommended', 'branches', 'summary'],
+  required: ['day', 'rami', 'riepilogo'],
   properties: {
     day: { type: 'integer' },
-    aliveBranches: { type: 'array', items: { type: 'string' } },
-    archiveRecommended: { type: 'array', items: { type: 'string' } },
-    branches: {
+    rami: {
       type: 'array',
       items: {
         type: 'object',
-        required: ['id', 'sessions', 'users', 'meetsThreshold', 'digest', 'changelog', 'proposal', 'forkRequested', 'forkMotivation'],
+        required: ['id', 'sopraSoglia', 'proposta', 'forkRichiesto', 'motivazioneFork', 'segmento'],
         properties: {
           id: { type: 'string' },
-          sessions: { type: 'integer' },
-          users: { type: 'integer' },
-          meetsThreshold: { type: 'boolean' },
-          digest: { type: 'string' },
-          changelog: { type: ['string', 'null'] },
-          proposal: { type: ['string', 'null'] },
-          forkRequested: { type: 'boolean' },
-          forkMotivation: { type: ['string', 'null'] },
+          sopraSoglia: { type: 'boolean' },
+          proposta: { type: 'boolean' },
+          forkRichiesto: { type: 'boolean' },
+          motivazioneFork: { type: ['string', 'null'] },
+          segmento: { type: ['string', 'null'] },
         },
       },
     },
-    summary: { type: 'string' },
+    riepilogo: { type: 'string' },
   },
 }
 
-const APPLY_SCHEMA = {
-  type: 'object',
-  required: ['applied', 'newGeneration', 'gateFailure', 'forkedTo', 'note'],
-  properties: {
-    applied: { type: 'boolean' },
-    newGeneration: { type: ['integer', 'null'] },
-    gateFailure: { type: ['string', 'null'] },
-    forkedTo: { type: ['string', 'null'] },
-    note: { type: 'string' },
-  },
+// Lancia `comandi` tramite l'agente esecutore e restituisce un oggetto per comando, nello stesso
+// ordine (un comando fallito senza JSON arriva come { comando, codice, errore }; quelli dopo non
+// vengono eseguiti e mancano dall'array). null se l'agente stesso muore.
+async function esegui(comandi, label, ph) {
+  const prompt = 'Variabili:\n\n' +
+    '- PROGETTO: ' + PROJ + '\n' +
+    '- COMANDI:\n' + comandi.map((c, i) => '  ' + (i + 1) + '. ' + c).join('\n') + '\n\n' +
+    'Leggi ed esegui ' + PROJ + '/engine/prompt/esegui.md con queste variabili. Consegna nel campo risultati dello schema un oggetto per comando eseguito, nello stesso ordine (anche con un solo comando).'
+  const r = await agent(prompt, { label, phase: ph, model: 'sonnet', effort: 'low', schema: ESEGUI_SCHEMA })
+  return r && Array.isArray(r.risultati) ? r.risultati : null
+}
+
+function erroreEsecutore(r, comando) {
+  if (!r) return 'esecutore senza risposta (' + comando + ')'
+  return r.errore ? String(r.errore).split('\n').slice(-2).join(' ') : 'output inatteso: ' + JSON.stringify(r).slice(0, 200)
+}
+
+function digestPrompt(giorno, dir) {
+  return 'Variabili:\n\n' +
+    '- PROGETTO: ' + PROJ + '\n' +
+    '- ESTRATTO_DIR: ' + dir + '\n' +
+    '- LAVORO_DIR: ' + dir + '\n' +
+    '- GIORNO: ' + giorno + '\n\n' +
+    'Leggi ed esegui ' + PROJ + '/engine/prompt/digest.md con queste variabili (i percorsi relativi partono da PROGETTO). Consegna la risposta finale secondo lo schema.'
 }
 
 const timeline = []
+let giornoAss = null // giorno virtuale assoluto dell'ultima notte registrata in state.json
+
+if (MODE === 'full') {
+  const r = await esegui([STATO + ' leggi ' + SIM], 'stato iniziale', 'Avvio')
+  const s = r && r[0]
+  if (!s || !Number.isInteger(s.day)) throw new Error('Lettura di state.json fallita: ' + erroreEsecutore(s, 'stato.mjs leggi'))
+  giornoAss = s.day
+  log('Stato iniziale: ultimo giorno virtuale ' + giornoAss)
+}
 
 for (let day = 1; day <= DAYS; day++) {
   const roster = rosterFor(day)
@@ -172,38 +172,102 @@ for (let day = 1; day <= DAYS; day++) {
     ))
   }
 
-  if (MODE === 'solo-utenti') { timeline.push({ day, action: 'solo-interazioni', utenti: roster.length }); continue }
+  if (MODE === 'solo-utenti') { timeline.push({ giorno: day, action: 'solo-interazioni', utenti: roster.length }); continue }
 
-  const dig = await agent(digestPrompt(day), { label: 'g' + day + ':digest+proposta', phase: ph, model: 'sonnet', effort: 'high', schema: DIGEST_SCHEMA })
-  if (!dig) { log('Giorno ' + day + ': digest fallito, giorno saltato'); timeline.push({ day, action: 'digest-fallito' }); continue }
-
-  for (const bid of (dig.archiveRecommended || [])) {
-    await agent('Lifecycle deterministico (giorno virtuale ' + dig.day + '): il ramo ' + bid + ' non ha sessioni da 7 giorni virtuali → archivialo. Esegui: sqlite3 ' + DB + ' "UPDATE branches SET status=\'archived\', archived_at=<ms adesso> WHERE id=\'' + bid + '\';" e scrivi ' + LINEAGE + '/' + bid + '/ARCHIVIATO.md (giorno e motivo). Non toccare nient\'altro. Rispondi: fatto.', { label: 'g' + day + ':archivia-' + bid, phase: ph, model: 'sonnet', effort: 'low' })
-    log('Giorno ' + day + ': ramo ' + bid + ' archiviato (7 giorni senza sessioni)')
-    timeline.push({ day: dig.day, branch: bid, action: 'archiviato' })
+  // 1. Estrazione della finestra (chiusa in `cicli`) e registrazione del giorno virtuale.
+  const giorno = giornoAss + 1
+  const dir = '.ciclo/giorno-' + giorno
+  const estrai = 'npm run ciclo:estrai -- --out ' + dir + ' --da auto --chiudi locale'
+  const chiudi = STATO + ' chiudi ' + SIM + ' ' + dir + '/riepilogo.json ' + giorno + ' --soglia ' + SOGLIA_ARCHIVIO
+  const notte = await esegui([estrai, chiudi], 'g' + day + ':estrai', ph)
+  const riep = notte && notte[0]
+  const stato = notte && notte[1]
+  if (!riep || !Array.isArray(riep.rami)) {
+    log('Giorno ' + day + ': estrazione fallita, notte saltata — ' + erroreEsecutore(riep, 'ciclo:estrai'))
+    timeline.push({ giorno: day, day: giorno, action: 'estrazione fallita', motivo: erroreEsecutore(riep, 'ciclo:estrai') })
+    continue
+  }
+  if (!stato || !Array.isArray(stato.archiviare)) {
+    log('Giorno ' + day + ': state.json non aggiornato, notte saltata — ' + erroreEsecutore(stato, 'stato.mjs chiudi'))
+    timeline.push({ giorno: day, day: giorno, action: 'stato non aggiornato', motivo: erroreEsecutore(stato, 'stato.mjs chiudi') })
+    continue
+  }
+  giornoAss = giorno
+  const numeri = {}
+  for (const r of riep.rami) numeri[r.id] = { sessioni: r.sessioni, utenti: r.utenti }
+  const salta = (id, motivo) => {
+    log('Giorno ' + day + ': ' + id + ' salta il turno (' + numeri[id].sessioni + ' sessioni / ' + numeri[id].utenti + ' utenti)' + (motivo ? ' — ' + motivo : ''))
+    timeline.push(Object.assign({ giorno: day, day: giorno, branch: id, action: 'salta' }, numeri[id], motivo ? { motivo } : {}))
   }
 
-  const aliveIds = (dig.aliveBranches || []).filter(id => !(dig.archiveRecommended || []).includes(id))
-
-  for (const b of (dig.branches || [])) {
-    if (!b.meetsThreshold || !b.proposal) {
-      log('Giorno ' + day + ': ' + b.id + ' sotto soglia (' + b.sessions + ' sessioni / ' + b.users + ' utenti) — salta il turno')
-      timeline.push({ day: dig.day, branch: b.id, action: 'salta', sessions: b.sessions, users: b.users })
-      continue
-    }
-    const freeColors = COLOR_POOL.filter(c => !aliveIds.includes(c))
-    const forkColor = (b.forkRequested && aliveIds.length < 4 && freeColors.length > 0) ? freeColors[0] : null
-    const res = await agent(applyPrompt(dig.day, b, forkColor), { label: 'g' + day + ':evolvi-' + b.id, phase: ph, model: 'sonnet', schema: APPLY_SCHEMA })
-    if (!res) { timeline.push({ day: dig.day, branch: b.id, action: 'apply-fallito' }); continue }
-    if (res.applied) {
-      log('Giorno ' + day + ': ' + b.id + ' → generazione ' + res.newGeneration + (res.forkedTo ? ' + fork in ' + res.forkedTo : ''))
-      if (res.forkedTo) aliveIds.push(res.forkedTo)
-      timeline.push({ day: dig.day, branch: b.id, action: 'gen ' + res.newGeneration, forkedTo: res.forkedTo, sessions: b.sessions, users: b.users })
+  // 2. Nessun ramo sopra soglia: niente digest stanotte.
+  const sopra = riep.rami.filter(r => r.sopraSoglia)
+  if (sopra.length === 0) {
+    for (const r of riep.rami) salta(r.id)
+  } else {
+    // 3. Digest e proposta: l'agente scrive solo in .ciclo/giorno-<N>/<id>/.
+    const dig = await agent(digestPrompt(giorno, dir), { label: 'g' + day + ':digest+proposta', phase: ph, model: 'sonnet', effort: 'high', schema: DIGEST_SCHEMA })
+    if (!dig) {
+      log('Giorno ' + day + ': digest fallito, nessuna proposta stanotte')
+      for (const r of riep.rami) salta(r.id, r.sopraSoglia ? 'digest fallito' : null)
     } else {
-      log('Giorno ' + day + ': ' + b.id + ' generazione SCARTATA al gate: ' + res.gateFailure)
-      timeline.push({ day: dig.day, branch: b.id, action: 'scartata', motivo: res.gateFailure })
+      log('Giorno ' + day + ': ' + dig.riepilogo)
+      const esiti = {}
+      for (const b of (dig.rami || [])) esiti[b.id] = b
+      for (const r of riep.rami) {
+        const b = esiti[r.id]
+        if (!r.sopraSoglia) { salta(r.id); continue }
+        if (!b || !b.proposta) { salta(r.id, 'sopra soglia ma nessuna proposta valida'); continue }
+
+        // 4. Applicazione (gate, registro) ed eventuale fork, in quest'ordine.
+        const d = dir + '/' + r.id
+        const comandi = ['npm run ciclo:applica -- ' + r.id + ' --proposta ' + d + '/proposta.html --changelog ' + d + '/changelog.md --digest ' + d + '/digest.md --base ' + BASE + ' --modello ' + MODELLO]
+        if (b.forkRichiesto) {
+          const motivazione = (b.motivazioneFork || 'divergenza tra segmenti') + ' — segmento: ' + (b.segmento || 'non indicato')
+          comandi.push('npm run ciclo:fork -- ' + r.id + ' --figlio ' + d + '/figlio.html --changelog ' + d + '/figlio-changelog.md --digest ' + d + '/digest.md --motivazione ' + shq(motivazione) + ' --base ' + BASE + ' --modello ' + MODELLO)
+        }
+        const res = await esegui(comandi, 'g' + day + ':evolvi-' + r.id, ph)
+        const app = res && res[0]
+        const ev = Object.assign({ giorno: day, day: giorno, branch: r.id }, numeri[r.id])
+        if (app && app.applicata === true) {
+          ev.action = 'gen ' + app.generazione
+          log('Giorno ' + day + ': ' + r.id + ' → generazione ' + app.generazione)
+        } else if (app && app.applicata === false) {
+          ev.action = app.causa === 'infrastruttura' ? 'infrastruttura: ' + app.motivo : 'scartata: ' + app.motivo
+          log('Giorno ' + day + ': ' + r.id + ' — ' + ev.action)
+        } else {
+          ev.action = 'infrastruttura: ' + erroreEsecutore(app, 'ciclo:applica')
+          log('Giorno ' + day + ': ' + r.id + ' — ' + ev.action)
+        }
+        if (b.forkRichiesto) {
+          const fk = res && res[1]
+          if (fk && fk.nato === true) {
+            ev.fork = 'fork in ' + fk.figlio
+            log('Giorno ' + day + ': ' + r.id + ' → fork in ' + fk.figlio + ' (gen ' + fk.generazione + ', segmento: ' + (b.segmento || '?') + ')')
+          } else {
+            const motivo = fk && fk.nato === false ? fk.motivo : erroreEsecutore(fk, 'ciclo:fork')
+            ev.fork = 'fork annullato: ' + motivo
+            log('Giorno ' + day + ': ' + r.id + ' — fork annullato: ' + motivo)
+          }
+        }
+        timeline.push(ev)
+      }
     }
+  }
+
+  // 5. Archiviazione su giorni virtuali: rami senza sessioni da SOGLIA_ARCHIVIO giorni.
+  if (stato.archiviare.length > 0) {
+    const comandi = stato.archiviare.map(id => 'npm run ciclo:archivia -- ' + id + ' --motivo ' + shq(SOGLIA_ARCHIVIO + ' giorni virtuali senza sessioni'))
+    const res = await esegui(comandi, 'g' + day + ':archivia', ph)
+    stato.archiviare.forEach((id, i) => {
+      const a = res && res[i]
+      const ok = a && Array.isArray(a.archiviati) && a.archiviati.includes(id)
+      log('Giorno ' + day + ': ramo ' + id + (ok ? ' archiviato (' + SOGLIA_ARCHIVIO + ' giorni virtuali senza sessioni)' : ' NON archiviato — ' + erroreEsecutore(a, 'ciclo:archivia')))
+      timeline.push(ok
+        ? { giorno: day, day: giorno, branch: id, action: 'archiviato' }
+        : { giorno: day, day: giorno, branch: id, action: 'archiviazione fallita', motivo: erroreEsecutore(a, 'ciclo:archivia') })
+    })
   }
 }
 
-return { mode: MODE, giorniSimulati: DAYS, timeline }
+return { mode: MODE, giorniSimulati: DAYS, ultimoGiornoVirtuale: giornoAss, timeline }

@@ -1,15 +1,22 @@
-// Pre-flight della skill simula-giorni: verifica il dev server e riscalda le route
-// SEQUENZIALMENTE prima di lanciare gli agent (la compilazione on-demand concorrente
-// su .next fredda corrompe il runtime webpack del dev server → "Cannot find module './N.js'").
+// Pre-flight della skill simula-giorni: verifica che il server (next start) risponda, che le
+// pagine del kernel si aprano e che ogni ramo vivo abbia il suo seme e si apra senza errori.
+// Il server di produzione non compila on-demand e serve i semi da `rami/` a ogni richiesta:
+// questo script non riscalda nulla, controlla soltanto prima di spendere token negli agent.
 // Uso (dalla radice del progetto): node .claude/skills/simula-giorni/warmup.mjs
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
+import fs from 'node:fs'
 import path from 'node:path'
 
 const PROJ = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..')
 const BASE = process.env.SIM_BASE_URL || 'http://localhost:3000'
 const require = createRequire(path.join(PROJ, 'package.json'))
 const wait = ms => new Promise(r => setTimeout(r, ms))
+
+// Variabili da .env (l'ambiente del processo ha la precedenza).
+const envFile = path.join(PROJ, '.env')
+const dotenv = fs.existsSync(envFile) ? fs.readFileSync(envFile, 'utf8') : ''
+const env = nome => (process.env[nome] || dotenv.match(new RegExp('^' + nome + '=(.*)$', 'm'))?.[1] || '').trim()
 
 // 1) health (attende fino a 60s)
 let healthy = false
@@ -22,47 +29,64 @@ for (let i = 0; i < 60 && !healthy; i++) {
 }
 if (!healthy) {
   console.error('Il server non risponde con {"ok":true} su ' + BASE + '/api/health.')
-  console.error('Se è giù: npm run dev (in background). Se risponde 500/HTML (corrotto): kill $(lsof -ti :3000) && rm -rf .next && npm run dev, poi rilancia questo script.')
+  console.error('Se è giù: npm run build && npm start (in background), poi rilancia questo script.')
   process.exit(1)
 }
 console.log('health ok')
 
-// 2) invito (senza cookie)
-await fetch(BASE + '/invito')
-console.log('warm /invito')
-
-// 3) register + login con cookie d'invito, poi ogni ramo vivo con la sonda hc_probe
-const { chromium } = require('playwright')
-const { createClient } = require('@libsql/client')
-const db = createClient({ url: 'file:' + path.join(PROJ, 'local-kernel.db') })
-const alive = (await db.execute("SELECT id FROM branches WHERE status='alive'")).rows.map(r => String(r.id))
-const invite = (process.env.INVITE_CODE || (await import('node:fs')).readFileSync(path.join(PROJ, '.env'), 'utf8').match(/^INVITE_CODE=(.*)$/m)?.[1] || '').trim()
+// 2) rami vivi dal DB kernel, e il loro seme in rami/<id>/index.html
+const invite = env('INVITE_CODE')
 if (!invite) { console.error('INVITE_CODE non trovato in .env'); process.exit(1) }
+const dbUrl = env('TURSO_KERNEL_URL')
+if (!dbUrl) { console.error('TURSO_KERNEL_URL non trovato in .env'); process.exit(1) }
+const { createClient } = require('@libsql/client')
+const db = createClient({ url: dbUrl, authToken: env('TURSO_KERNEL_TOKEN') || undefined })
+const alive = (await db.execute("SELECT id FROM branches WHERE status='alive'")).rows.map(r => String(r.id))
+const probeExists = (await db.execute({ sql: 'SELECT 1 FROM users WHERE nickname = ?', args: ['hc_probe'] })).rows.length > 0
+if (alive.length === 0) { console.error('Nessun ramo vivo: pianta un seme con npm run semina -- <percorso>.'); process.exit(1) }
+const ramiDir = path.resolve(PROJ, env('RAMI_DIR') || 'rami')
+for (const id of alive) {
+  if (!fs.existsSync(path.join(ramiDir, id, 'index.html'))) {
+    console.error('Il ramo vivo «' + id + '» non ha ' + path.join(ramiDir, id, 'index.html'))
+    process.exit(1)
+  }
+}
+console.log('rami vivi: ' + alive.join(', '))
 
+// 3) pagine del kernel con il cookie d'invito
+const { chromium } = require('playwright')
 const b = await chromium.launch()
 const c1 = await b.newContext()
 const p1 = await c1.newPage()
 await p1.goto(BASE + '/?invite=' + invite, { waitUntil: 'networkidle' })
+if (!p1.url().includes('/register')) { console.error('L\'invito non porta a /register (url=' + p1.url() + '): INVITE_CODE errato?'); await b.close(); process.exit(1) }
 await p1.goto(BASE + '/login', { waitUntil: 'networkidle' })
-console.log('warm /register e /login')
+console.log('/register e /login ok')
 await c1.close()
 
-const probe = path.join(PROJ, '.sim-utenti/profiles/hc_probe.json')
-const fs = await import('node:fs')
-if (fs.existsSync(probe)) {
+// 4) ogni ramo vivo con la sonda hc_probe (la crea il primo ciclo:applica)
+if (probeExists) {
+  const c = await b.newContext()
+  const p = await c.newPage()
+  await p.goto(BASE + '/?invite=' + invite, { waitUntil: 'networkidle' })
+  await p.goto(BASE + '/login', { waitUntil: 'networkidle' })
+  await p.fill('input[name="nickname"]', 'hc_probe')
+  await p.fill('input[name="pin"]', env('SONDA_PIN') || '9999')
+  await Promise.all([p.waitForURL(u => !u.pathname.startsWith('/login'), { timeout: 15000 }).catch(() => {}), p.click('button[type="submit"]')])
+  if (p.url().includes('/login')) { console.error('Login della sonda hc_probe fallito (SONDA_PIN?).'); await b.close(); process.exit(1) }
   for (const id of alive) {
-    const c = await b.newContext({ storageState: probe })
-    const p = await c.newPage()
     const errors = []
-    p.on('pageerror', e => errors.push(e.message))
+    const onError = e => errors.push(e.message)
+    p.on('pageerror', onError)
     await p.goto(BASE + '/b/' + id, { waitUntil: 'networkidle', timeout: 60000 })
+    p.off('pageerror', onError)
     const okPage = p.url().includes('/b/' + id) && errors.length === 0
-    console.log('warm /b/' + id + ' →', okPage ? 'ok' : 'PROBLEMA (url=' + p.url() + ', pageerror=' + errors.length + ')')
-    await c.close()
+    console.log('/b/' + id + ' →', okPage ? 'ok' : 'PROBLEMA (url=' + p.url() + ', pageerror: ' + (errors.join(' | ') || 'nessuno') + ')')
     if (!okPage) { await b.close(); process.exit(1) }
   }
+  await c.close()
 } else {
-  console.log('profilo hc_probe assente: i rami verranno compilati alla prima visita (ok al primissimo uso)')
+  console.log('sonda hc_probe non ancora creata: rami non aperti nel browser (ok al primissimo uso)')
 }
 await b.close()
 console.log('pre-flight completo: si può lanciare il workflow')
