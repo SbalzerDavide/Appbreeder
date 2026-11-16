@@ -102,13 +102,15 @@ Per una notte a mano, i comandi deterministici sono `npm run ciclo:estrai`, `cic
 `ciclo:fork`, `ciclo:archivia`, `ciclo:chiudi`, `ciclo:anteprima` e `ciclo:integrita`. Anche
 `npm run ciclo:notturno -- --base http://localhost:3000` funziona in locale, con una vera
 `ANTHROPIC_API_KEY`: è lo stesso runner del cloud. Ma un esperimento usa un solo esecutore.
-Dettagli in SKILL.md.
+Per `ciclo:notturno` il percorso del progetto deve contenere solo lettere, cifre e `. _ - /`
+(niente spazi, lettere accentate, `~`): l'agente del digest accetta solo percorsi così, e
+rifiuterebbe i percorsi assoluti del progetto che il prompt gli passa. Dettagli in SKILL.md.
 
 ## Ciclo in cloud
 
 Il workflow `.github/workflows/ciclo-notturno.yml` esegue ogni notte (cron `0 3 * * *`, o a mano
 con `workflow_dispatch`) una notte del ciclo contro il DB di produzione, e spinge le nuove
-generazioni sul branch.
+generazioni sul branch predefinito.
 
 **Preparazione**
 
@@ -130,9 +132,10 @@ generazioni sul branch.
    `TURSO_KERNEL_URL`, `TURSO_KERNEL_TOKEN`, `SESSION_SECRET`, `INVITE_CODE`, `SONDA_PIN`.
    **Variabili:** `CLAUDE_MODEL` (default `claude-sonnet-5-5`) e `CICLO_BUDGET_USD` (default 5).
 5. **Abilita le Actions.** In un fork GitHub tiene disattivati i workflow pianificati finché non
-   li abiliti dalla scheda Actions; inoltre i cron partono solo dal branch predefinito. Dopo
-   aver abilitato, lancia una volta a mano «Ciclo notturno» con `workflow_dispatch` per
-   verificare che tutto funzioni.
+   li abiliti dalla scheda Actions; inoltre i cron partono solo dal branch predefinito, e il
+   workflow gira solo lì (un avvio manuale da un altro branch salta entrambi i job). Dopo
+   aver abilitato, lancia una volta a mano «Ciclo notturno» con `workflow_dispatch` dal branch
+   predefinito per verificare che tutto funzioni.
 6. **Protezione del branch.** Se il branch predefinito è protetto, il push del bot viene
    rifiutato (il `GITHUB_TOKEN` non entra nella lista di consentiti della protezione classica):
    aggiungi `github-actions` come bypass in un ruleset, oppure usa un branch non protetto o un
@@ -151,7 +154,16 @@ notte esce senza toccare nulla.
 **Sicurezza, in breve.** L'agente non ha una shell: legge il progetto (esclusi `.git` e `.env`) e
 scrive solo in `.ciclo/`, e riceve solo la chiave API. Il job `notte` ha permesso di sola lettura
 ed esporta una patch; il job `pubblica`, l'unico con permesso di scrittura, la riapplica su una
-checkout pulita dopo aver ripetuto il gate del diff (solo `rami/` e `lineage/`).
+checkout pulita dopo aver ripetuto il gate del diff (solo `rami/` e `lineage/`). I due gate che
+eseguono codice proposto dall'agente girano con un ambiente ripulito: `npm test` senza
+`TURSO_*`, `ANTHROPIC_*`, `SONDA_PIN`, `INVITE_CODE`, `SESSION_SECRET`, `GITHUB_TOKEN`; Chromium
+dell'health check con le sole `PATH`, `HOME`, `TMPDIR`, `LANG`, `LC_*`, `DISPLAY`, `XDG_*`.
+**Rischio residuo:** Chromium gira senza la sandbox del sistema operativo (è il default di
+Playwright, e su `ubuntu-latest` la sandbox non è garantita), e il server dell'app e il
+runner, che hanno i segreti nel loro ambiente, girano con lo stesso utente. Un exploit del
+browser in un seme proposto potrebbe quindi leggere quei segreti (DB di produzione, chiave API,
+`SESSION_SECRET`) dalla macchina del job; non può però spingere sul repo, perché `notte` ha solo
+permesso di lettura.
 
 **Costi indicativi.** Una sola chiamata all'agente per notte, e solo se almeno un ramo è sopra
 soglia; il tetto è `CICLO_BUDGET_USD` (default 5 USD) e 60 turni. Le notti tranquille non
@@ -160,6 +172,60 @@ costano nulla in API; i minuti di Actions bastano ampiamente nel piano gratuito.
 **Utente sonda.** L'health check entra nell'app come `hc_probe`, nickname riservato (la
 registrazione pubblica lo rifiuta) ed escluso da ogni statistica. Con un DB remoto `SONDA_PIN`
 è obbligatorio e non può essere il default `9999`: senza, la notte fallisce subito.
+
+**Se una notte fallisce.** Il DB di produzione è la verità dell'app, la repo quella del deploy;
+una notte scrive prima nel DB (generazioni, fork, finestra chiusa) e poi `pubblica` spinge
+`rami/` e `lineage/`. Quindi:
+
+- **`pubblica` fallita** (push rifiutato, conflitto, protezione del branch...): nel DB ci sono
+  generazioni che la repo non ha. Sistema la causa, poi apri quel run e usa **«Re-run failed
+  jobs»**, che rilancia solo `pubblica` con la stessa patch e lo stesso commit di `notte`; e
+  fallo **prima della notte pianificata successiva** (cron `0 3 * * *`, UTC). Dopo, la notte
+  seguente ha già riallineato il DB e quella patch non va più pubblicata.
+- **Mai «Re-run all jobs» su un run vecchio** (rifarebbe la notte intera, con un'altra chiamata
+  all'agente) e **mai avvii manuali da un altro branch** (il workflow li salta, ma il punto è non
+  mettere mai contro il DB di produzione una lineage che non è quella pubblicata). Per una notte in
+  più lancia un nuovo `workflow_dispatch` dal branch predefinito.
+- **`notte` fallita:** non si pubblica nulla. Le generazioni eventualmente già registrate nel DB
+  le sistema la notte dopo, come sotto.
+- **Se nessuno interviene,** la notte successiva parte con `riconcilia`: il DB torna, ramo per
+  ramo, all'ultima generazione pubblicata (righe di `generations` sopra cancellate), i figli di
+  fork mai pubblicati vengono annullati con i loro documenti, e `rami/` torna uguale a
+  `lineage/`. La finestra di telemetria di quella notte era già chiusa e non viene riletta: le
+  proposte di quella notte sono perse, e gli eventi restano nel DB con il numero di una
+  generazione che non esiste più. Fino alla notte dopo (circa 24 ore) la lobby, che legge il DB,
+  può mostrare il figlio di un fork non pubblicato, che risponde 404 perché il deploy non ha il
+  suo `rami/<id>/index.html`.
+- **«DB dietro al checkout»:** `riconcilia` si ferma senza toccare nulla se la repo ha una
+  generazione più nuova di quella del DB (`lineage/<id>/gen-K/` con K oltre la generazione del
+  ramo). Vuol dire DB sbagliato o ripristinato da un backup, o, in locale, una cartella
+  `lineage/<id>/gen-K/` orfana di una registrazione interrotta (se non è committata, cancellala).
+  Va verificato a mano: la riconciliazione automatica sa solo riportare indietro il DB.
+- **`rami/` deriva da `lineage/`:** `rami/<id>/index.html` deve essere uguale a
+  `lineage/<id>/gen-N/index.html` della generazione corrente, e `riconcilia` (come
+  `ciclo:applica`) annulla ogni modifica fatta a mano al file vivo. Un ramo si cambia solo con
+  una nuova generazione.
+
+**Da sapere.**
+
+- In un repo pubblico GitHub disattiva i workflow pianificati dopo 60 giorni senza attività nel
+  repo (avvisa per email): riattiva «Ciclo notturno» dalla scheda Actions. Le notti tranquille
+  non committano nulla e non contano come attività.
+- Il PIN della sonda è salvato hashato alla creazione di `hc_probe` e non viene più aggiornato:
+  se cambi il segreto `SONDA_PIN` dopo la prima notte, ogni health check fallisce come
+  «infrastruttura» (login della sonda rifiutato) e nessuna proposta passa. Rimetti il PIN di
+  prima, oppure riallinea l'hash nel DB con il nuovo PIN (e azzera i tentativi di login falliti):
+  ```bash
+  TURSO_KERNEL_URL=... TURSO_KERNEL_TOKEN=... SONDA_PIN=<nuovo PIN> npx tsx -e '
+  import { getDb } from "./lib/kernel/db"; import { hashPin } from "./lib/kernel/auth"
+  const { hash, salt } = hashPin(process.env.SONDA_PIN!)
+  getDb().batch([
+    { sql: "UPDATE users SET pin_hash = ?, pin_salt = ? WHERE nickname = ?", args: [hash, salt, "hc_probe"] },
+    { sql: "DELETE FROM login_attempts WHERE nickname = ?", args: ["hc_probe"] },
+  ], "write").then(([r]) => console.log(`sonda aggiornata: ${r.rowsAffected}`))'
+  ```
+  Non cancellare l'utente `hc_probe`: i suoi eventi passati smetterebbero di essere esclusi
+  dalle statistiche.
 
 ## Test
 
