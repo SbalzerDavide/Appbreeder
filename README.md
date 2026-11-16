@@ -52,9 +52,8 @@ Richiede Node ≥ 22.9 (per il flag `--env-file-if-exists` usato dai comandi).
    Valida di nuovo, sceglie un id libero (un colore: `rosso`, `blu`, …, oppure quello indicato),
    copia la pagina in `rami/<id>/index.html`, crea il ramo alla generazione 0 nel DB e la
    genesi in `lineage/<id>/gen-0/`. Per sostituire un seme già piantato si archivia il ramo e se
-   ne pianta uno nuovo su un altro id. Il comando di archiviazione (`npm run ciclo:archivia`)
-   arriva con il piano 2; fino ad allora si archivia a mano nel DB del kernel:
-   `UPDATE branches SET status = 'archived', archived_at = <millisecondi> WHERE id = '<id>';` (cartelle e documenti restano).
+   ne pianta uno nuovo su un altro id: `npm run ciclo:archivia -- <id> --motivo "<testo>"`
+   (cartelle e documenti restano; l'ultimo ramo vivo non si archivia).
 6. **Avvia.**
    ```bash
    npm run dev
@@ -64,11 +63,11 @@ Richiede Node ≥ 22.9 (per il flag `--env-file-if-exists` usato dai comandi).
    `rami/<id>/index.html` dal disco a ogni richiesta: una modifica al file si vede ricaricando,
    senza rebuild.
 
-Il **ciclo notturno** (digest della telemetria, proposta, gate, registro, fork, archiviazione) è
-oggetto del piano 2: `docs/superpowers/plans/2026-11-13-engine-2-ciclo-notturno.md`. L'esecuzione
-automatica su GitHub Actions con utenti reali è il piano 3:
-`docs/superpowers/plans/2026-11-13-engine-3-esecutore-cloud.md`. Il design complessivo è in
-`docs/superpowers/specs/2026-11-13-engine-semi-html-design.md`.
+Il **ciclo notturno** (digest della telemetria, proposta, gate, registro, fork, archiviazione) gira
+in locale con la skill `simula-giorni` (giorni virtuali con utenti finti) o in cloud su GitHub
+Actions con utenti reali (sezione «Ciclo in cloud»). Il design complessivo è in
+`docs/superpowers/specs/2026-11-13-engine-semi-html-design.md`; i piani in
+`docs/superpowers/plans/`.
 
 ## Come il kernel serve un ramo
 
@@ -82,6 +81,61 @@ automatica su GitHub Actions con utenti reali è il piano 3:
   `lineage/<id>/gen-N/`.
 - La lista delle librerie si estende solo modificando `engine/librerie-ammesse.json` (URL esatto
   con versione fissata e hash SRI): il validatore e la CSP la leggono da lì.
+
+## Ciclo in cloud
+
+Il workflow `.github/workflows/ciclo-notturno.yml` esegue ogni notte (cron `0 3 * * *`, o a mano
+con `workflow_dispatch`) una notte del ciclo contro il DB di produzione, e spinge le nuove
+generazioni sul branch.
+
+**Preparazione**
+
+1. **DB Turso.** Crea un database Turso e un token; poi lancia lo schema contro di esso:
+   ```bash
+   TURSO_KERNEL_URL=libsql://<db>.turso.io TURSO_KERNEL_TOKEN=<token> npm run db:init
+   ```
+2. **Pianta il seme contro lo stesso DB** e committa lo stato:
+   ```bash
+   TURSO_KERNEL_URL=... TURSO_KERNEL_TOKEN=... npm run semina -- semi/<nome> [id]
+   git add rami lineage && git commit -m "semina <id>" && git push
+   ```
+3. **Pubblica l'app** (es. Vercel) con le stesse variabili del kernel: `TURSO_KERNEL_URL`,
+   `TURSO_KERNEL_TOKEN`, `SESSION_SECRET`, `INVITE_CODE` (e `ADMIN_TOKEN` se vuoi `/admin/lineage`).
+   `rami/` e gli screenshot di `lineage/` sono inclusi nel bundle serverless (`next.config.ts`):
+   ogni push di nuove generazioni fa ripartire il deploy, ed è così che la versione nuova arriva
+   agli utenti.
+4. **Segreti del repo** (Settings, Secrets and variables, Actions): `ANTHROPIC_API_KEY`,
+   `TURSO_KERNEL_URL`, `TURSO_KERNEL_TOKEN`, `SESSION_SECRET`, `INVITE_CODE`, `SONDA_PIN`.
+   **Variabili:** `CLAUDE_MODEL` (default `claude-sonnet-5-5`) e `CICLO_BUDGET_USD` (default 5).
+5. **Abilita le Actions.** In un fork GitHub tiene disattivati i workflow pianificati finché non
+   li abiliti dalla scheda Actions; inoltre i cron partono solo dal branch predefinito. Dopo
+   aver abilitato, lancia una volta a mano «Ciclo notturno» con `workflow_dispatch` per
+   verificare che tutto funzioni.
+6. **Protezione del branch.** Se il branch predefinito è protetto, il push del bot viene
+   rifiutato: consenti `github-actions` (o aggiungilo come bypass in un ruleset).
+
+**Un esperimento gira o in locale o in cloud, mai entrambi**: tutti e due scrivono nello stesso
+DB e nelle stesse cartelle `rami/` e `lineage/`, e i due esecutori si pesterebbero a vicenda.
+
+**Cosa fa una notte.** Riconcilia i rami con il DB e il disco, archivia i rami fermi da 7 giorni
+(mai l'ultimo vivo), estrae la telemetria della finestra, e, se qualche ramo è sopra soglia,
+chiama l'agente che scrive il digest e le proposte; per ogni ramo applica la proposta (con health
+check in Chromium tramite la sonda) ed eventualmente forka; infine chiude la finestra. In git
+finiscono solo le modifiche a `rami/` e `lineage/`, in un commit del bot. Senza rami vivi la
+notte esce senza toccare nulla.
+
+**Sicurezza, in breve.** L'agente non ha una shell: legge il progetto (esclusi `.git` e `.env`) e
+scrive solo in `.ciclo/`, e riceve solo la chiave API. Il job `notte` ha permesso di sola lettura
+ed esporta una patch; il job `pubblica`, l'unico con permesso di scrittura, la riapplica su una
+checkout pulita dopo aver ripetuto il gate del diff (solo `rami/` e `lineage/`).
+
+**Costi indicativi.** Una sola chiamata all'agente per notte, e solo se almeno un ramo è sopra
+soglia; il tetto è `CICLO_BUDGET_USD` (default 5 USD) e 60 turni. Le notti tranquille non
+costano nulla in API; i minuti di Actions bastano ampiamente nel piano gratuito.
+
+**Utente sonda.** L'health check entra nell'app come `hc_probe`, nickname riservato (la
+registrazione pubblica lo rifiuta) ed escluso da ogni statistica. Con un DB remoto `SONDA_PIN`
+è obbligatorio e non può essere il default `9999`: senza, la notte fallisce subito.
 
 ## Test
 
@@ -107,5 +161,7 @@ Vedi `.env.example`. Le principali:
 - `ADMIN_TOKEN` — abilita `/admin/lineage`: la prima visita con `?token=<ADMIN_TOKEN>`
   imposta un cookie httpOnly e rimuove il token dall'URL; le visite successive passano
   con il solo cookie.
+- `SONDA_PIN`, `CLAUDE_MODEL`, `ANTHROPIC_API_KEY`, `CICLO_BUDGET_USD` — solo per il ciclo
+  notturno (vedi «Ciclo in cloud»).
 - `RAMI_DIR` / `LINEAGE_DIR` — facoltative: cartelle dei rami vivi e della lineage (default
   `./rami` e `./lineage`).
