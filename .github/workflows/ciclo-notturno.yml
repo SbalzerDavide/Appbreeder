@@ -3,9 +3,15 @@
 # vengono committate e spinte sul branch, e il deploy pubblico parte dal push.
 # Senza rami vivi il runner esce con 0 senza toccare nulla e il workflow finisce senza commit.
 #
+# Due job, per tenere il permesso di scrittura lontano dall'HTML scritto dall'agente:
+# - `notte` (contents: read): build, app, runner (che apre i semi proposti in Chromium), gate del
+#   diff; esporta le modifiche di rami/ e lineage/ come patch in un artefatto, con il riepilogo JSON.
+# - `pubblica` (contents: write, nessun altro segreto): checkout pulita dello stesso commit, applica
+#   la patch, ripete il gate, committa e spinge. Parte solo se `notte` è riuscito con modifiche.
+#
 # Segreti: ANTHROPIC_API_KEY, TURSO_KERNEL_URL, TURSO_KERNEL_TOKEN, SESSION_SECRET, INVITE_CODE,
 # SONDA_PIN. Variabili: CLAUDE_MODEL (default claude-sonnet-5-5), CICLO_BUDGET_USD (default 5).
-# Ogni passo riceve solo i segreti che gli servono; il token per il push solo il passo del push.
+# Ogni passo riceve solo i segreti che gli servono.
 
 name: Ciclo notturno
 
@@ -19,8 +25,8 @@ concurrency:
   group: ciclo-notturno
   cancel-in-progress: false
 
-permissions:
-  contents: write
+# Nessun permesso di default: ogni job dichiara i suoi.
+permissions: {}
 
 defaults:
   run:
@@ -29,17 +35,22 @@ defaults:
 
 jobs:
   notte:
+    # Solo su un branch (un avvio manuale su un tag non deve pubblicare nulla).
+    if: github.ref_type == 'branch'
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    permissions:
+      contents: read
+    outputs:
+      modifiche: ${{ steps.esporta.outputs.modifiche }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # Nessun token salvato in .git/config: lo riceve solo il passo del push.
           persist-credentials: false
 
       - name: Node 22
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
           cache: npm
@@ -54,18 +65,22 @@ jobs:
       - name: Build
         run: npm run build
 
+      # Sessione e gruppo di processi propri (setsid): l'arresto raggiunge npm, next e i loro figli.
+      # Il PID lo scrive il processo stesso dopo setsid (che può forkare): è anche l'id del gruppo.
       - name: Avvio dell'app
         env:
           TURSO_KERNEL_URL: ${{ secrets.TURSO_KERNEL_URL }}
           TURSO_KERNEL_TOKEN: ${{ secrets.TURSO_KERNEL_TOKEN }}
           SESSION_SECRET: ${{ secrets.SESSION_SECRET }}
           INVITE_CODE: ${{ secrets.INVITE_CODE }}
-        run: nohup npm start -- -p 3000 > "$RUNNER_TEMP/server.log" 2>&1 &
+        run: |
+          setsid bash -c 'echo $$ > "$RUNNER_TEMP/server.pid"; exec npm start -- -p 3000' \
+            > "$RUNNER_TEMP/server.log" 2>&1 < /dev/null &
 
       - name: Attesa di /api/health
         run: |
           for _ in $(seq 1 60); do
-            if curl -fsS http://localhost:3000/api/health > /dev/null 2>&1; then
+            if curl -fsS --max-time 2 http://localhost:3000/api/health > /dev/null 2>&1; then
               echo "App pronta."
               exit 0
             fi
@@ -74,38 +89,65 @@ jobs:
           echo "L'app non risponde su /api/health dopo 60 s." >&2
           exit 1
 
+      # SESSION_SECRET non serve al runner (né all'agente né ai test del gate): resta solo all'app.
       - name: Notte del ciclo
         env:
           TURSO_KERNEL_URL: ${{ secrets.TURSO_KERNEL_URL }}
           TURSO_KERNEL_TOKEN: ${{ secrets.TURSO_KERNEL_TOKEN }}
-          SESSION_SECRET: ${{ secrets.SESSION_SECRET }}
           INVITE_CODE: ${{ secrets.INVITE_CODE }}
           SONDA_PIN: ${{ secrets.SONDA_PIN }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           CLAUDE_MODEL: ${{ vars.CLAUDE_MODEL || 'claude-sonnet-5-5' }}
           CICLO_BUDGET_USD: ${{ vars.CICLO_BUDGET_USD }}
         # Lo stdout del runner è il riepilogo JSON (i log vanno su stderr); --silent toglie
-        # l'intestazione di npm. Uscita diversa da 0 → il job fallisce e non si committa nulla.
-        run: >-
-          npm run --silent ciclo:notturno -- --base http://localhost:3000 --modello "$CLAUDE_MODEL"
-          | tee "$RUNNER_TEMP/esito-notte.json"
+        # l'intestazione di npm. Uscita diversa da 0 → il job fallisce e non si pubblica nulla.
+        run: |
+          mkdir -p "$RUNNER_TEMP/notte"
+          npm run --silent ciclo:notturno -- --base http://localhost:3000 --modello "$CLAUDE_MODEL" \
+            | tee "$RUNNER_TEMP/notte/esito-notte.json"
 
-      # Spec §7.2: la notte modifica solo rami/ e lineage/; qualunque altro percorso blocca il commit.
+      - name: Arresto dell'app
+        if: always()
+        run: |
+          pidfile="$RUNNER_TEMP/server.pid"
+          [ -s "$pidfile" ] || exit 0
+          gruppo="$(cat "$pidfile")"
+          kill -TERM -- "-$gruppo" 2>/dev/null || exit 0
+          for _ in $(seq 1 10); do
+            kill -0 -- "-$gruppo" 2>/dev/null || exit 0
+            sleep 1
+          done
+          kill -KILL -- "-$gruppo" 2>/dev/null || true
+
+      # Spec §7.2: la notte modifica solo rami/ e lineage/; qualunque altro percorso blocca tutto.
       - name: Gate del diff
         run: bash scripts/ciclo-gate-diff.sh
 
-      - name: Commit e push
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: >-
-          bash scripts/ciclo-pubblica.sh
-          "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
-          "$GITHUB_REF_NAME"
+      - name: Esportazione delle modifiche
+        id: esporta
+        run: |
+          patch="$RUNNER_TEMP/notte/rami-lineage.patch"
+          bash scripts/ciclo-patch.sh esporta "$patch"
+          if [ -s "$patch" ]; then
+            echo "modifiche=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "modifiche=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      # La patch c'è solo se gate ed esportazione sono riusciti; il riepilogo anche se la notte fallisce.
+      - name: Artefatto della notte
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: notte
+          path: ${{ runner.temp }}/notte/
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Riepilogo della notte
         if: always()
         run: |
-          esito="$RUNNER_TEMP/esito-notte.json"
+          esito="$RUNNER_TEMP/notte/esito-notte.json"
           if [ -s "$esito" ]; then
             cat "$esito"
             {
@@ -121,3 +163,37 @@ jobs:
       - name: Log dell'app
         if: failure()
         run: tail -n 200 "$RUNNER_TEMP/server.log" || true
+
+  pubblica:
+    needs: notte
+    # Senza funzioni di stato nell'if vale anche success(): solo se `notte` è riuscito.
+    if: github.ref_type == 'branch' && needs.notte.outputs.modifiche == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Lo stesso commit su cui ha lavorato `notte`, così la patch si applica senza sorprese.
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Artefatto della notte
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: notte
+          path: ${{ runner.temp }}/notte
+
+      - name: Applicazione della patch
+        run: bash scripts/ciclo-patch.sh applica "$RUNNER_TEMP/notte/rami-lineage.patch"
+
+      - name: Gate del diff
+        run: bash scripts/ciclo-gate-diff.sh
+
+      # Il token arriva a git come intestazione HTTP dall'ambiente (vedi lo script), mai nell'URL.
+      - name: Commit e push
+        env:
+          CICLO_PUSH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash scripts/ciclo-pubblica.sh "https://github.com/${GITHUB_REPOSITORY}.git" "$GITHUB_REF_NAME"
