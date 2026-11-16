@@ -22,10 +22,10 @@ function scrivi(file: string, testo: string) {
 }
 
 /** Ramo nel DB alla generazione `gen`, con le righe `generations` da `nato` a `gen`. */
-async function ramo(id: string, gen: number, { padre = null as string | null, nato = 0, status = 'alive' } = {}) {
+async function ramo(id: string, gen: number, { padre = null as string | null, nato = 0, status = 'alive', creato = 1 } = {}) {
   await db.execute({
-    sql: `INSERT INTO branches (id, status, parent_id, born_generation, current_generation, created_at) VALUES (?, ?, ?, ?, ?, 1)`,
-    args: [id, status, padre, nato, gen],
+    sql: `INSERT INTO branches (id, status, parent_id, born_generation, current_generation, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+    args: [id, status, padre, nato, gen, creato],
   })
   for (let n = padre ? nato + 1 : 0; n <= gen; n++) {
     await db.execute({
@@ -43,6 +43,8 @@ beforeEach(async () => {
   tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'riconcilia-'))
   process.env.RAMI_DIR = rami()
   process.env.LINEAGE_DIR = lineage()
+  fs.mkdirSync(rami(), { recursive: true })
+  fs.mkdirSync(lineage(), { recursive: true })
 })
 afterEach(() => {
   cleanup()
@@ -160,5 +162,51 @@ describe('riconcilia', () => {
     await ramo('verde', 3, { status: 'archived' })
     expect(await riconcilia(db)).toEqual([])
     expect((await getBranch(db, 'verde'))?.current_generation).toBe(3)
+  })
+
+  it('un figlio nato prima dell\'ultima finestra chiusa non si annulla: segnalato, documenti intatti', async () => {
+    await db.execute(`INSERT INTO cicli (da, a, esecutore, eseguito_a) VALUES (0, 1000, 'cloud', 1000)`)
+    await ramo('rosso', 2)
+    scrivi(lineage('rosso', 'gen-2', 'index.html'), 'g2')
+    scrivi(rami('rosso', 'index.html'), 'g2')
+    await ramo('blu', 3, { padre: 'rosso', nato: 2, creato: 500 })
+    scrivi(lineage('blu', 'gen-3', 'index.html'), 'b3')
+    await db.execute(`INSERT INTO documenti (ramo, collezione, id, dati, autore_utente, creato_a) VALUES ('blu','c','1','{}','u',1)`)
+    // rami/blu/index.html manca: senza la data sarebbe annullato.
+    const azioni = await riconcilia(db)
+    expect(azioni).toHaveLength(1)
+    expect(azioni[0]).toMatchObject({ ramo: 'blu', azione: 'non riconciliabile' })
+    expect((await getBranch(db, 'blu'))?.status).toBe('alive')
+    expect(Number((await db.execute(`SELECT COUNT(*) AS n FROM documenti WHERE ramo = 'blu'`)).rows[0].n)).toBe(1)
+    expect(fs.existsSync(lineage('blu', 'gen-3', 'index.html'))).toBe(true)
+  })
+
+  it('un figlio nato dopo l\'ultima finestra chiusa si annulla', async () => {
+    await db.execute(`INSERT INTO cicli (da, a, esecutore, eseguito_a) VALUES (0, 1000, 'cloud', 1000)`)
+    await ramo('rosso', 2)
+    scrivi(lineage('rosso', 'gen-2', 'index.html'), 'g2')
+    scrivi(rami('rosso', 'index.html'), 'g2')
+    await ramo('blu', 3, { padre: 'rosso', nato: 2, creato: 1001 })
+    const azioni = await riconcilia(db)
+    expect(azioni[0]).toMatchObject({ ramo: 'blu', azione: 'fork annullato' })
+    expect(await getBranch(db, 'blu')).toBeNull()
+  })
+
+  it('con rami vivi, rami/ o lineage/ mancanti: errore e nessuna modifica', async () => {
+    await ramo('rosso', 1)
+    await ramo('blu', 2, { padre: 'rosso', nato: 1, creato: 5 })
+    for (const manca of [rami(), lineage()]) {
+      fs.rmSync(manca, { recursive: true, force: true })
+      await expect(riconcilia(db)).rejects.toThrow(/Cartella mancante/)
+      expect((await getBranch(db, 'rosso'))?.current_generation).toBe(1)
+      expect(await getBranch(db, 'blu')).not.toBeNull()
+      fs.mkdirSync(manca, { recursive: true })
+    }
+  })
+
+  it('senza rami vivi non controlla le cartelle', async () => {
+    fs.rmSync(rami(), { recursive: true, force: true })
+    fs.rmSync(lineage(), { recursive: true, force: true })
+    expect(await riconcilia(db)).toEqual([])
   })
 })

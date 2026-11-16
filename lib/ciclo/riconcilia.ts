@@ -4,6 +4,7 @@ import type { Client } from '@libsql/client'
 import { listAliveBranches } from '../kernel/branches'
 import { dirLineage, dirRami, idValido } from '../kernel/semi/percorsi'
 import { annullaFork } from './fork'
+import { ultimaFinestra } from './finestra'
 
 export type AzioneRiconcilia =
   | { ramo: string; azione: 'rollback'; da: number; a: number }
@@ -32,17 +33,29 @@ function piuAltaPresente(id: string, max: number): number | null {
  * rispetto alla repo. Per ogni ramo vivo alla generazione N:
  *
  * - figlio di fork senza `rami/<id>/index.html`, o senza alcuna generazione nella lineage (il
- *   fork non è mai stato pubblicato): annullato con `annullaFork`;
+ *   fork non è mai stato pubblicato): annullato con `annullaFork` (che cancella anche i suoi
+ *   documenti) solo se è nato dopo l'ultima finestra chiusa, cioè nella notte il cui push può
+ *   essere fallito; un figlio più vecchio è un'anomalia del checkout, non un push fallito: resta
+ *   com'è ed è segnalato;
  * - `lineage/<id>/gen-N/index.html` assente: il DB torna alla generazione più alta presente
  *   (righe `generations` sopra cancellate, `current_generation` aggiornata) e `rami/<id>/index.html`
  *   torna quella della lineage;
  * - generazione presente ma file vivo diverso (applicazione interrotta): il file vivo torna
  *   quello della lineage;
  * - ramo radice senza alcuna generazione nella lineage: lasciato com'è e segnalato.
+ *
+ * Con rami vivi, `rami/` e `lineage/` devono esistere: se mancano (checkout sbagliato, RAMI_DIR o
+ * LINEAGE_DIR errati) lancia un errore invece di riconciliare contro una cartella vuota.
  */
 export async function riconcilia(db: Client): Promise<AzioneRiconcilia[]> {
   const azioni: AzioneRiconcilia[] = []
-  for (const ramo of await listAliveBranches(db)) {
+  const vivi = await listAliveBranches(db)
+  if (vivi.length === 0) return azioni
+  for (const dir of [dirRami(), dirLineage()]) {
+    if (!fs.existsSync(dir)) throw new Error(`Cartella mancante: ${dir}. Riconciliazione impossibile con rami vivi nel DB.`)
+  }
+  const ultima = await ultimaFinestra(db)
+  for (const ramo of vivi) {
     const id = ramo.id
     if (!idValido(id)) continue
     const N = ramo.current_generation
@@ -53,8 +66,14 @@ export async function riconcilia(db: Client): Promise<AzioneRiconcilia[]> {
       const motivo = !fs.existsSync(viva)
         ? `figlio di ${ramo.parent_id} senza ${path.join('rami', id, 'index.html')} nel checkout`
         : `figlio di ${ramo.parent_id} senza generazioni nella lineage: fork mai pubblicato`
-      await annullaFork(db, id)
-      azioni.push({ ramo: id, azione: 'fork annullato', motivo })
+      const r = await db.execute({ sql: 'SELECT created_at FROM branches WHERE id = ?', args: [id] })
+      const nato = Number(r.rows[0]?.created_at ?? 0)
+      if (nato > ultima) {
+        await annullaFork(db, id)
+        azioni.push({ ramo: id, azione: 'fork annullato', motivo })
+      } else {
+        azioni.push({ ramo: id, azione: 'non riconciliabile', motivo: `${motivo}, ma è nato prima dell'ultima finestra chiusa: lasciato com'è` })
+      }
       continue
     }
     if (G === null) {

@@ -11,7 +11,7 @@ import { semina } from '@/lib/kernel/semi/semina'
 import { ultimaFinestra } from '@/lib/ciclo/finestra'
 import type { applicaProposta } from '@/lib/ciclo/applica'
 import type { forka } from '@/lib/ciclo/fork'
-import { eseguiNotte, type EseguiAgente } from '@/lib/ciclo/notte'
+import { eseguiNotte, valoriSegreti, type EseguiAgente } from '@/lib/ciclo/notte'
 
 let db: Client
 let cleanup: () => void
@@ -22,6 +22,8 @@ let ORA: number
 let n = 0
 
 const SEME = path.resolve('semi', 'esempio')
+const SEGRETO = 'libsql-token-abcdef123456'
+const AMBIENTE = { TURSO_KERNEL_TOKEN: SEGRETO, SONDA_PIN: '4242', GITHUB_REPOSITORY: 'davide/experiment-loop', PATH: '/usr/bin:/bin' }
 const f = (...p: string[]) => path.join(prog, ...p)
 
 async function utente(id: string) {
@@ -71,7 +73,7 @@ function opz(extra: Record<string, unknown> = {}) {
   return {
     progetto: prog, base: 'http://localhost:3000', modello: 'claude-sonnet-5-5', ora: ORA,
     invito: 'invito', pin: '4242', agente: agenteFinto(() => {}), applica: applicaOk(), fork: forkOk(),
-    ...extra,
+    env: AMBIENTE, ...extra,
   } as Parameters<typeof eseguiNotte>[1]
 }
 
@@ -319,5 +321,65 @@ describe('eseguiNotte', () => {
     await eseguiNotte(db, opz())
     const r = await eseguiNotte(db, opz({ ora: ORA + 5000 }))
     expect(r.finestra).toEqual({ da: ORA, a: ORA + 5000 })
+  })
+
+  describe('segreti nei file dell\'agente', () => {
+    const conFork = (extra: Record<string, string> = {}, segmento = 'age_band 55-64') => agenteFinto((lavoro) => {
+      proposta(lavoro)
+      scriviFile(path.join(lavoro, 'rosso'), { 'figlio.html': 'f', 'figlio-changelog.md': 'c', 'motivazione.txt': 'm', ...extra })
+    }, { day: 1, rami: [voce('rosso', { forkRichiesto: true, segmento })], riepilogo: `riepilogo con ${SEGRETO}` })
+
+    for (const [file, contenuto] of [
+      ['proposta.html', `<html><!-- ${SEGRETO} --></html>`], ['changelog.md', `token: ${SEGRETO}`], ['digest.md', SEGRETO],
+      ['figlio.html', SEGRETO], ['figlio-changelog.md', SEGRETO], ['motivazione.txt', `x ${SEGRETO} y`],
+    ] as const) {
+      it(`${file} con il valore di un segreto: scartata, né applica né forka`, async () => {
+        await traffico('rosso', 3)
+        const o = opz({ agente: conFork({ [file]: contenuto }) })
+        if (['proposta.html', 'changelog.md', 'digest.md'].includes(file)) {
+          o.agente = agenteFinto((lavoro) => {
+            proposta(lavoro)
+            fs.writeFileSync(path.join(lavoro, 'rosso', file), contenuto)
+            scriviFile(path.join(lavoro, 'rosso'), { 'figlio.html': 'f', 'figlio-changelog.md': 'c', 'motivazione.txt': 'm' })
+          }, { day: 1, rami: [voce('rosso', { forkRichiesto: true, segmento: 's' })], riepilogo: 'ok' })
+        }
+        const r = await eseguiNotte(db, o)
+        expect(o.applica).not.toHaveBeenCalled()
+        expect(o.fork).not.toHaveBeenCalled()
+        expect(r.esiti).toEqual([{ ramo: 'rosso', esito: 'scartata: contiene un segreto' }])
+        expect(fs.existsSync(f('lineage', 'rosso', 'scartate'))).toBe(false)
+        expect(JSON.stringify(r)).not.toContain(SEGRETO)
+        expect(r.chiusa).toBe(true)
+      })
+    }
+
+    it('il segmento del fork con un segreto: scartata', async () => {
+      await traffico('rosso', 3)
+      const o = opz({ agente: conFork({}, `segmento ${SEGRETO}`) })
+      const r = await eseguiNotte(db, o)
+      expect(o.applica).not.toHaveBeenCalled()
+      expect(r.esiti).toEqual([{ ramo: 'rosso', esito: 'scartata: contiene un segreto' }])
+    })
+
+    it('il riepilogo dell\'agente esce senza il segreto', async () => {
+      await traffico('rosso', 3)
+      const r = await eseguiNotte(db, opz({ agente: conFork() }))
+      expect(r.digest).toEqual({ riepilogo: 'riepilogo con [segreto rimosso]' })
+      expect(r.esiti).toEqual([{ ramo: 'rosso', esito: 'gen 1' }, { ramo: 'rosso', esito: 'fork in blu' }])
+    })
+
+    it('valori corti e variabili senza nome da segreto non contano', async () => {
+      expect(valoriSegreti(AMBIENTE)).toEqual([SEGRETO, 'davide/experiment-loop'])
+      expect(valoriSegreti({ API_KEY: 'corto', HOME: '/home/runner/lungo', DB_PASSWORD: '12345678', my_secret: 'abcdefgh' }))
+        .toEqual(['12345678', 'abcdefgh'])
+      await traffico('rosso', 3)
+      // '4242' (SONDA_PIN) è sotto gli 8 caratteri; PATH non è un nome da segreto.
+      const o = opz({ agente: agenteFinto((l) => scriviFile(path.join(l, 'rosso'), {
+        'proposta.html': '<html>4242 /usr/bin:/bin</html>', 'changelog.md': 'c', 'digest.md': 'd',
+      })) })
+      const r = await eseguiNotte(db, o)
+      expect(o.applica).toHaveBeenCalledTimes(1)
+      expect(r.esiti).toEqual([{ ramo: 'rosso', esito: 'gen 1' }])
+    })
   })
 })

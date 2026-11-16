@@ -45,6 +45,8 @@ export type OpzioniNotte = {
   giorniInattivita?: number
   applica?: typeof applicaProposta
   fork?: typeof forka
+  /** Ambiente da cui prendere i segreti da cercare nei file dell'agente (default `process.env`). */
+  env?: Record<string, string | undefined>
 }
 
 export type EsitoNotte = {
@@ -68,6 +70,22 @@ type VoceDigest = {
   forkRichiesto: boolean
   motivazioneFork: string | null
   segmento: string | null
+}
+
+/**
+ * Nomi di variabili d'ambiente che contengono segreti: non arrivano all'agente (salvo la chiave
+ * dell'API, vedi agente-sdk.ts) e il loro valore non deve mai finire in un file pubblicato.
+ */
+export const NOME_SEGRETO = /TOKEN|SECRET|KEY|PASSWORD|PIN|TURSO|GITHUB/i
+const LUNGHEZZA_MINIMA_SEGRETO = 8
+
+/** I valori (almeno 8 caratteri) delle variabili con un nome da segreto. */
+export function valoriSegreti(env: Record<string, string | undefined>): string[] {
+  const out = new Set<string>()
+  for (const [k, v] of Object.entries(env)) {
+    if (v !== undefined && NOME_SEGRETO.test(k) && v.length >= LUNGHEZZA_MINIMA_SEGRETO) out.add(v)
+  }
+  return [...out]
 }
 
 const GIORNO_MS = 86_400_000
@@ -146,6 +164,12 @@ export async function eseguiNotte(db: Client, opz: OpzioniNotte): Promise<EsitoN
     esiti: [], finestra: null, chiusa: false, giorno: null, riconciliazione: [], integrita: null, digest: null, note: [],
   }
   const segna = (ramo: string, testo: string) => esito.esiti.push({ ramo, esito: testo })
+  // L'agente legge testi degli utenti: un'iniezione potrebbe fargli copiare un segreto in una
+  // proposta, che poi verrebbe pubblicata. Ogni suo file passa da qui prima di applica e forka.
+  const segreti = valoriSegreti(opz.env ?? process.env)
+  const conSegreto = (...testi: (string | null | undefined)[]) =>
+    testi.some((t) => typeof t === 'string' && segreti.some((v) => t.includes(v)))
+  const senzaSegreti = (t: string) => segreti.reduce((acc, v) => acc.split(v).join('[segreto rimosso]'), t)
 
   await initSchema(db)
   esito.riconciliazione = await riconcilia(db)
@@ -196,9 +220,9 @@ export async function eseguiNotte(db: Client, opz: OpzioniNotte): Promise<EsitoN
       cwd: opz.progetto, modello: opz.modello,
     }))
     voci = new Map(risposta.rami.map((v) => [v.id, v]))
-    esito.digest = { riepilogo: risposta.riepilogo }
+    esito.digest = { riepilogo: senzaSegreti(risposta.riepilogo) }
   } catch (e) {
-    esito.digest = { errore: messaggio(e) }
+    esito.digest = { errore: senzaSegreti(messaggio(e)) }
   } finally {
     if (albero) {
       try {
@@ -234,6 +258,15 @@ export async function eseguiNotte(db: Client, opz: OpzioniNotte): Promise<EsitoN
       segna(r.id, `salta: proposta incompleta (manca ${mancano.join(', ')})`)
       continue
     }
+    const figlioHtml = v.forkRichiesto ? leggi('figlio.html') : null
+    const figlioChangelog = v.forkRichiesto ? leggi('figlio-changelog.md') : null
+    const motivazione = v.forkRichiesto ? leggi('motivazione.txt') : null
+    const segmento = typeof v.segmento === 'string' ? v.segmento : undefined
+    if (conSegreto(propostaHtml, changelog, digest, figlioHtml, figlioChangelog, motivazione, v.forkRichiesto ? segmento : null)) {
+      // Né applica né forka: scriverebbero proposta, changelog o digest nella lineage pubblicata.
+      segna(r.id, 'scartata: contiene un segreto')
+      continue
+    }
 
     const viva = path.join(dirRami(), r.id, 'index.html')
     try {
@@ -249,9 +282,6 @@ export async function eseguiNotte(db: Client, opz: OpzioniNotte): Promise<EsitoN
     }
 
     if (!v.forkRichiesto) continue
-    const figlioHtml = leggi('figlio.html')
-    const figlioChangelog = leggi('figlio-changelog.md')
-    const motivazione = leggi('motivazione.txt')
     if (figlioHtml === null || figlioChangelog === null || motivazione === null) {
       const mancano = [
         figlioHtml === null && 'figlio.html', figlioChangelog === null && 'figlio-changelog.md',
@@ -263,7 +293,7 @@ export async function eseguiNotte(db: Client, opz: OpzioniNotte): Promise<EsitoN
     try {
       segna(r.id, esitoFork(await fork(db, {
         padre: r.id, figlioHtml, changelog: figlioChangelog, digest, motivazione,
-        segmento: typeof v.segmento === 'string' ? v.segmento : undefined, giorno,
+        segmento, giorno,
         modello: opz.modello, base: opz.base, invito: opz.invito, pin: opz.pin, gestisciSegnali: false,
       })))
     } catch (e) {

@@ -4,52 +4,77 @@ import { createSdkMcpServer, query, tool, type HookCallback } from '@anthropic-a
 import { z } from 'zod/v4'
 import { caricaLibrerie, FILE_LIBRERIE_PREDEFINITO } from '../kernel/semi/librerie'
 import { validaSeme } from '../kernel/semi/validatore'
-import type { EseguiAgente } from './notte'
+import { NOME_SEGRETO, type EseguiAgente } from './notte'
 
 /**
  * L'agente del digest via Claude Agent SDK, per l'esecutore cloud. Legge dati scritti dagli
  * utenti (rischio di prompt injection), quindi lavora con il minimo: niente shell né web, lettura
- * dei file del progetto, scrittura solo in `.ciclo/`, uno strumento in-process `valida_seme`, e un
- * ambiente senza i segreti del kernel. Le stesse regole valgono due volte: hook PreToolUse (gira
+ * dei file del progetto (mai `.git/` né `.env*`), scrittura solo in `.ciclo/`, uno strumento
+ * in-process `valida_seme` (solo su file in `.ciclo/`), un ambiente ridotto a un elenco ammesso di
+ * variabili, e un tetto a turni e spesa. Le stesse regole valgono due volte: hook PreToolUse (gira
  * per ogni chiamata) e `canUseTool` (per quelle che chiedono permesso).
  */
 
 export const STRUMENTO_VALIDA = 'mcp__ciclo__valida_seme'
 const STRUMENTI = ['Read', 'Glob', 'Grep', 'Write', 'Edit']
 const VIETATI = ['Bash', 'WebFetch', 'WebSearch', 'Task', 'NotebookEdit']
-/** Variabili che il sottoprocesso dell'agente non riceve. */
-const SEGRETI = [/^TURSO_/, /^SESSION_SECRET$/, /^INVITE_CODE$/, /^SONDA_PIN$/, /^GITHUB_TOKEN$/, /^GH_TOKEN$/, /^ACTIONS_/]
+/** Strumento interno del CLI con cui l'agente consegna la risposta di `outputFormat`. */
+export const STRUMENTO_RISPOSTA = 'StructuredOutput'
+/** Variabili che il sottoprocesso dell'agente riceve (tutte le altre restano fuori). */
+const AMMESSE = [/^PATH$/, /^HOME$/, /^TMPDIR$/, /^TMP$/, /^TEMP$/, /^LANG$/, /^LC_/, /^NODE_/, /^ANTHROPIC_API_KEY$/, /^ANTHROPIC_BASE_URL$/, /^CLAUDE_/]
+export const MAX_TURNI = 60
+export const BUDGET_USD_PREDEFINITO = 5
 
 function dentro(base: string, file: string): boolean {
   const rel = path.relative(base, file)
   return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel))
 }
 
+/** Un file dentro `<cwd>/.ciclo/` (non la cartella stessa). */
+function inCiclo(cwd: string, file: string): boolean {
+  const ciclo = path.join(cwd, '.ciclo')
+  return file !== ciclo && dentro(ciclo, file)
+}
+
+/** Un percorso con un segmento `.git` (la cartella di git, con le credenziali del checkout). */
+function inGit(cwd: string, file: string): boolean {
+  return path.relative(cwd, file).split(/[\\/]/).includes('.git')
+}
+
 /** Le regole degli strumenti: lettura nel progetto (mai `.env*`), scrittura solo in `.ciclo/`. */
 export function permesso(cwd: string, nome: string, input: Record<string, unknown>): { ok: true } | { ok: false; motivo: string } {
   const no = (motivo: string) => ({ ok: false as const, motivo })
   const percorso = (v: unknown) => (typeof v === 'string' && v !== '' ? path.resolve(cwd, v) : null)
-  const segreto = (f: string) => /^\.env/.test(path.basename(f))
+  const segreto = (f: string) => /^\.env/.test(path.basename(f)) || inGit(cwd, f)
   switch (nome) {
-    case STRUMENTO_VALIDA:
+    case STRUMENTO_RISPOSTA:
       return { ok: true }
+    case STRUMENTO_VALIDA: {
+      const f = percorso(input.path)
+      if (!f || !inCiclo(cwd, f)) return no('valida_seme accetta solo file dentro .ciclo/.')
+      return { ok: true }
+    }
     case 'Read': {
       const f = percorso(input.file_path)
       if (!f || !dentro(cwd, f)) return no('Puoi leggere solo file dentro il progetto.')
-      if (segreto(f)) return no('I file .env non si leggono.')
+      if (segreto(f)) return no('I file .env e la cartella .git non si leggono.')
       return { ok: true }
     }
     case 'Glob':
     case 'Grep': {
       const f = input.path === undefined ? cwd : percorso(input.path)
       if (!f || !dentro(cwd, f)) return no('Puoi cercare solo dentro il progetto.')
-      if (segreto(f)) return no('I file .env non si leggono.')
+      if (segreto(f)) return no('I file .env e la cartella .git non si leggono.')
+      // Nemmeno dalla radice con uno schema di percorsi che entra in .git (`.git/**`, `**/.git/config`):
+      // il `pattern` di Glob e il `glob` di Grep (il `pattern` di Grep è il testo cercato).
+      const schema = nome === 'Glob' ? input.pattern : input.glob
+      if (typeof schema === 'string' && /(^|[\\/])\.git([\\/]|$)/.test(schema)) return no('La cartella .git non si legge.')
       return { ok: true }
     }
     case 'Write':
     case 'Edit': {
       const f = percorso(input.file_path)
-      if (!f || !dentro(path.join(cwd, '.ciclo'), f) || f === path.join(cwd, '.ciclo')) {
+      if (!f || !inCiclo(cwd, f)) {
         return no('Puoi scrivere solo dentro .ciclo/ (LAVORO_DIR).')
       }
       return { ok: true }
@@ -59,20 +84,25 @@ export function permesso(cwd: string, nome: string, input: Record<string, unknow
   }
 }
 
-/** `env` senza i segreti del kernel (resta la chiave dell'API, che serve al sottoprocesso). */
+/**
+ * L'ambiente del sottoprocesso: solo le variabili dell'elenco ammesso, e tra queste nessun nome da
+ * segreto, salvo `ANTHROPIC_API_KEY` che serve al sottoprocesso.
+ */
 export function ambienteAgente(env: Record<string, string | undefined>): Record<string, string> {
   const out: Record<string, string> = {}
   for (const [k, v] of Object.entries(env)) {
-    if (v !== undefined && !SEGRETI.some((re) => re.test(k))) out[k] = v
+    if (v === undefined || !AMMESSE.some((re) => re.test(k))) continue
+    if (k !== 'ANTHROPIC_API_KEY' && NOME_SEGRETO.test(k)) continue
+    out[k] = v
   }
   out.CLAUDE_AGENT_SDK_CLIENT_APP = 'experiment-loop/ciclo-notturno'
   return out
 }
 
-/** Stesso testo di `npm run valida-seme`, per un file dentro `cwd`. */
+/** Stesso testo di `npm run valida-seme`, per un file dentro `<cwd>/.ciclo/`. */
 export function esitoValidaSeme(cwd: string, file: string): { testo: string; errore: boolean } {
   const f = path.resolve(cwd, file)
-  if (!dentro(cwd, f)) return { testo: `ERRORE: ${file} è fuori dal progetto.`, errore: true }
+  if (!inCiclo(cwd, f) || inGit(cwd, f)) return { testo: `ERRORE: ${file} non è dentro .ciclo/: valida solo i file che hai scritto.`, errore: true }
   if (!fs.existsSync(f) || !fs.statSync(f).isFile()) return { testo: `ERRORE: file non trovato: ${file}.`, errore: true }
   const { errori, avvisi, dichiarazione } = validaSeme(fs.readFileSync(f, 'utf8'), caricaLibrerie(path.join(cwd, FILE_LIBRERIE_PREDEFINITO)))
   const righe = [`Seme: ${path.relative(cwd, f)}${dichiarazione ? ` — «${dichiarazione.nome}»` : ''}`]
@@ -84,6 +114,12 @@ export function esitoValidaSeme(cwd: string, file: string): { testo: string; err
   return { testo: righe.join('\n'), errore: errori.length > 0 }
 }
 
+/** Tetto di spesa di una notte: `CICLO_BUDGET_USD` se è un numero positivo, altrimenti 5 USD. */
+export function budgetUsd(v: string | undefined): number {
+  const n = Number(v)
+  return v !== undefined && v.trim() !== '' && Number.isFinite(n) && n > 0 ? n : BUDGET_USD_PREDEFINITO
+}
+
 export const agenteSdk: EseguiAgente = async (prompt, { cwd, modello }) => {
   const schema = JSON.parse(fs.readFileSync(path.join(cwd, 'engine', 'digest-schema.json'), 'utf8'))
   const ciclo = createSdkMcpServer({
@@ -92,8 +128,8 @@ export const agenteSdk: EseguiAgente = async (prompt, { cwd, modello }) => {
       tool(
         'valida_seme',
         'Valida un file HTML proposto con il validatore del contratto dei semi (come `npm run valida-seme`). ' +
-          'Restituisce le righe ERRORE: e AVVISO:, poi «Nessun errore» se il file è valido.',
-        { path: z.string().describe('Percorso del file HTML, relativo alla radice del progetto o assoluto.') },
+          'Restituisce le righe ERRORE: e AVVISO:, poi «Nessun errore» se il file è valido. Solo file dentro .ciclo/.',
+        { path: z.string().describe('Percorso del file HTML dentro .ciclo/, relativo alla radice del progetto o assoluto.') },
         async ({ path: file }) => {
           const { testo, errore } = esitoValidaSeme(cwd, file)
           return { content: [{ type: 'text', text: testo }], isError: errore }
@@ -127,6 +163,8 @@ export const agenteSdk: EseguiAgente = async (prompt, { cwd, modello }) => {
       hooks: { PreToolUse: [{ hooks: [controlla], onFailure: 'block' }] },
       outputFormat: { type: 'json_schema', schema },
       persistSession: false,
+      maxTurns: MAX_TURNI,
+      maxBudgetUsd: budgetUsd(process.env.CICLO_BUDGET_USD),
       env: ambienteAgente(process.env),
       stderr: (d) => process.stderr.write(d),
     },

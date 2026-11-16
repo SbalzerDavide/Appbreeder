@@ -1,8 +1,8 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { ambienteAgente, esitoValidaSeme, permesso, STRUMENTO_VALIDA } from '@/lib/ciclo/agente-sdk'
+import { ambienteAgente, budgetUsd, esitoValidaSeme, permesso, STRUMENTO_RISPOSTA, STRUMENTO_VALIDA } from '@/lib/ciclo/agente-sdk'
 
 // Solo le regole pure dell'agente cloud: la sessione SDK vera non gira nei test (niente rete).
 
@@ -34,48 +34,99 @@ describe('permesso', () => {
     expect(ok('Write', { file_path: '/progetto/.ciclo' })).toBe(false)
   })
 
-  it('niente shell, web o sottoagenti; valida_seme sì', () => {
+  it('niente shell, web o sottoagenti', () => {
     for (const nome of ['Bash', 'WebFetch', 'WebSearch', 'Task', 'NotebookEdit', 'mcp__altro__x']) expect(ok(nome, {})).toBe(false)
-    expect(ok(STRUMENTO_VALIDA, { path: 'x' })).toBe(true)
+  })
+
+  it('StructuredOutput (la consegna della risposta con outputFormat) è ammesso', () => {
+    expect(STRUMENTO_RISPOSTA).toBe('StructuredOutput')
+    expect(ok('StructuredOutput', { day: 1, rami: [], riepilogo: 'x' })).toBe(true)
+  })
+
+  it('la cartella .git non si legge né si cerca (credenziali del checkout)', () => {
+    expect(ok('Read', { file_path: '/progetto/.git/config' })).toBe(false)
+    expect(ok('Read', { file_path: '.git/config' })).toBe(false)
+    expect(ok('Read', { file_path: '/progetto/semi/.git/HEAD' })).toBe(false)
+    expect(ok('Grep', { pattern: 'token', path: '/progetto/.git' })).toBe(false)
+    expect(ok('Glob', { pattern: '*', path: '.git' })).toBe(false)
+    expect(ok('Glob', { pattern: '.git/**' })).toBe(false)
+    expect(ok('Glob', { pattern: '**/.git/config' })).toBe(false)
+    expect(ok('Grep', { pattern: 'x', glob: '.git/*' })).toBe(false)
+    // Un segmento che solo somiglia a .git va bene; il testo cercato da Grep può nominare .git.
+    expect(ok('Read', { file_path: '/progetto/.gitignore' })).toBe(true)
+    expect(ok('Read', { file_path: '/progetto/docs/.github/x.md' })).toBe(true)
+    expect(ok('Grep', { pattern: '.git/config' })).toBe(true)
+  })
+
+  it('valida_seme solo su file dentro .ciclo/ (mai .git)', () => {
+    expect(ok(STRUMENTO_VALIDA, { path: '.ciclo/notte-1/rosso/proposta.html' })).toBe(true)
+    expect(ok(STRUMENTO_VALIDA, { path: '/progetto/.ciclo/notte-1/rosso/figlio.html' })).toBe(true)
+    expect(ok(STRUMENTO_VALIDA, { path: 'rami/rosso/index.html' })).toBe(false)
+    expect(ok(STRUMENTO_VALIDA, { path: '/progetto/.git/config' })).toBe(false)
+    expect(ok(STRUMENTO_VALIDA, { path: '/progetto/.ciclo/../.env' })).toBe(false)
+    expect(ok(STRUMENTO_VALIDA, {})).toBe(false)
   })
 })
 
 describe('ambienteAgente', () => {
-  it('toglie i segreti del kernel e lascia la chiave dell\'API', () => {
+  it('passa solo l\'elenco ammesso, senza nomi da segreto salvo ANTHROPIC_API_KEY', () => {
     const env = ambienteAgente({
-      PATH: '/bin', HOME: '/h', ANTHROPIC_API_KEY: 'k', TURSO_KERNEL_URL: 'libsql://x', TURSO_KERNEL_TOKEN: 't',
-      SESSION_SECRET: 's', INVITE_CODE: 'i', SONDA_PIN: 'p', GITHUB_TOKEN: 'g', ACTIONS_ID_TOKEN_REQUEST_TOKEN: 'a',
+      PATH: '/bin', HOME: '/h', TMPDIR: '/t', TMP: '/t1', TEMP: '/t2', LANG: 'it_IT.UTF-8', LC_ALL: 'C',
+      NODE_OPTIONS: '--x', ANTHROPIC_API_KEY: 'k', ANTHROPIC_BASE_URL: 'http://stub', CLAUDE_CODE_MAX_RETRIES: '0',
+      // fuori elenco
+      TURSO_KERNEL_URL: 'libsql://x', TURSO_KERNEL_TOKEN: 't', SESSION_SECRET: 's', INVITE_CODE: 'i', SONDA_PIN: 'p',
+      GITHUB_TOKEN: 'g', GITHUB_REPOSITORY: 'a/b', ACTIONS_ID_TOKEN_REQUEST_TOKEN: 'a', AWS_SECRET_ACCESS_KEY: 'w',
+      ANTHROPIC_AUTH_TOKEN: 'o', USER: 'u', SHELL: '/bin/zsh',
+      // nell'elenco ma con un nome da segreto
+      NODE_AUTH_TOKEN: 'npm', CLAUDE_CODE_OAUTH_TOKEN: 'oa', CLAUDE_API_KEY: 'c', LC_PASSWORD: 'p',
     })
-    expect(env).toMatchObject({ PATH: '/bin', HOME: '/h', ANTHROPIC_API_KEY: 'k' })
-    for (const k of ['TURSO_KERNEL_URL', 'TURSO_KERNEL_TOKEN', 'SESSION_SECRET', 'INVITE_CODE', 'SONDA_PIN', 'GITHUB_TOKEN', 'ACTIONS_ID_TOKEN_REQUEST_TOKEN']) {
-      expect(env).not.toHaveProperty(k)
-    }
+    expect(env).toEqual({
+      PATH: '/bin', HOME: '/h', TMPDIR: '/t', TMP: '/t1', TEMP: '/t2', LANG: 'it_IT.UTF-8', LC_ALL: 'C',
+      NODE_OPTIONS: '--x', ANTHROPIC_API_KEY: 'k', ANTHROPIC_BASE_URL: 'http://stub', CLAUDE_CODE_MAX_RETRIES: '0',
+      CLAUDE_AGENT_SDK_CLIENT_APP: 'experiment-loop/ciclo-notturno',
+    })
+  })
+})
+
+describe('budgetUsd', () => {
+  it('CICLO_BUDGET_USD se è un numero positivo, altrimenti 5', () => {
+    expect(budgetUsd(undefined)).toBe(5)
+    expect(budgetUsd('')).toBe(5)
+    expect(budgetUsd('abc')).toBe(5)
+    expect(budgetUsd('0')).toBe(5)
+    expect(budgetUsd('-3')).toBe(5)
+    expect(budgetUsd('12.5')).toBe(12.5)
   })
 })
 
 describe('esitoValidaSeme', () => {
   const radice = path.resolve('.')
+  let tmp: string
+  beforeEach(() => {
+    fs.mkdirSync(path.join(radice, '.ciclo'), { recursive: true })
+    tmp = fs.mkdtempSync(path.join(radice, '.ciclo', 'test-valida-'))
+  })
+  afterEach(() => fs.rmSync(tmp, { recursive: true, force: true }))
 
-  it('il seme di esempio è valido', () => {
-    const r = esitoValidaSeme(radice, 'semi/esempio/index.html')
+  it('un seme valido dentro .ciclo/ dà «Nessun errore»', () => {
+    fs.copyFileSync(path.join(radice, 'semi', 'esempio', 'index.html'), path.join(tmp, 'proposta.html'))
+    const r = esitoValidaSeme(radice, path.relative(radice, path.join(tmp, 'proposta.html')))
     expect(r.errore).toBe(false)
     expect(r.testo).toContain('Nessun errore')
   })
 
   it('un file non valido dà righe ERRORE:', () => {
-    const tmp = fs.mkdtempSync(path.join(radice, '.test-tmp-valida-'))
-    try {
-      fs.writeFileSync(path.join(tmp, 'p.html'), '<html><body>niente dichiarazione</body></html>')
-      const r = esitoValidaSeme(radice, path.join(tmp, 'p.html'))
-      expect(r.errore).toBe(true)
-      expect(r.testo).toMatch(/^ERRORE: /m)
-    } finally {
-      fs.rmSync(tmp, { recursive: true, force: true })
-    }
+    fs.writeFileSync(path.join(tmp, 'p.html'), '<html><body>niente dichiarazione</body></html>')
+    const r = esitoValidaSeme(radice, path.join(tmp, 'p.html'))
+    expect(r.errore).toBe(true)
+    expect(r.testo).toMatch(/^ERRORE: /m)
   })
 
-  it('rifiuta file fuori dal progetto o inesistenti', () => {
-    expect(esitoValidaSeme(radice, path.join(os.tmpdir(), 'x.html')).errore).toBe(true)
-    expect(esitoValidaSeme(radice, 'non/esiste.html').errore).toBe(true)
+  it('rifiuta file fuori da .ciclo/ (anche dentro il progetto) o inesistenti', () => {
+    for (const f of ['semi/esempio/index.html', '.git/config', path.join(os.tmpdir(), 'x.html'), '.ciclo/non/esiste.html']) {
+      const r = esitoValidaSeme(radice, f)
+      expect(r.errore).toBe(true)
+      expect(r.testo).toMatch(/^ERRORE: /)
+    }
   })
 })
