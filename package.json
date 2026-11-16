@@ -15,7 +15,8 @@
     "test:e2e": "playwright test",
     "db:init": "tsx --env-file-if-exists=.env scripts/init-db.ts",
     "valida-seme": "tsx scripts/valida-seme.ts",
-    "semina": "tsx --env-file-if-exists=.env scripts/semina.ts"
+    "semina": "tsx --env-file-if-exists=.env scripts/semina.ts",
+    "ciclo:estrai": "tsx --env-file-if-exists=.env scripts/ciclo-estrai.ts"
   },
   "dependencies": {
     "next": "^15.1.0",

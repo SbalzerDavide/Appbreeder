@@ -83,6 +83,14 @@ CREATE TABLE IF NOT EXISTS documenti (
   PRIMARY KEY (ramo, collezione, id)
 );
 
+CREATE TABLE IF NOT EXISTS cicli (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  da INTEGER NOT NULL,
+  a INTEGER NOT NULL,
+  esecutore TEXT NOT NULL,
+  eseguito_a INTEGER NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_documenti_ramo_coll ON documenti(ramo, collezione, creato_a);
 CREATE INDEX IF NOT EXISTS idx_events_branch_day ON events(branch_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
