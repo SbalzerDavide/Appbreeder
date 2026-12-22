@@ -7,6 +7,7 @@ import { prossimoId } from '../kernel/semi/id-ramo'
 import { dirLineage, dirRami, idValido } from '../kernel/semi/percorsi'
 import { applicaProposta, type CausaRifiuto } from './applica'
 import { intestazione, marcaTempo, scriviNota } from './memoria'
+import { segmentiFork, segmentoAmmesso, type Caratteristica } from './segmenti'
 
 export const MAX_RAMI_VIVI = 4
 
@@ -20,8 +21,13 @@ export type OpzioniFork = {
   changelog: string
   digest: string
   motivazione: string
-  /** Segmento demografico che si stacca (dal digest). */
+  /**
+   * Segmento demografico che si stacca (dal digest), nella forma `<campo>: <valori>`: deve nominare
+   * almeno una caratteristica attiva e nessuna spenta, altrimenti il fork è rifiutato.
+   */
   segmento?: string
+  /** Caratteristiche ammesse per il fork; di default quelle di `CICLO_SEGMENTI_FORK`. */
+  segmenti?: Caratteristica[]
   /** Giorno dell'esperimento, se noto: finisce nelle intestazioni della lineage. */
   giorno?: number
   modello: string
@@ -88,6 +94,8 @@ export async function forka(db: Client, opz: OpzioniFork): Promise<EsitoFork> {
   if (padre.status !== 'alive') {
     return { nato: false, motivo: `Il ramo padre «${opz.padre}» non è vivo (stato: ${padre.status}).` }
   }
+  const ammissione = segmentoAmmesso(opz.segmento, opz.segmenti ?? segmentiFork())
+  if (!ammissione.ammesso) return { nato: false, motivo: ammissione.motivo }
   const vivi = await listAliveBranches(db)
   if (vivi.length >= MAX_RAMI_VIVI) {
     return { nato: false, motivo: `Ci sono già ${vivi.length} rami vivi (massimo ${MAX_RAMI_VIVI}).` }

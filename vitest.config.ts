@@ -9,6 +9,9 @@ export default defineConfig({
     environment: 'node',
     include: ['tests/**/*.test.ts'],
     globals: true,
+    // I test non dipendono dalla configurazione dell'esperimento: il gate lancia `npm test`
+    // con l'ambiente di `ciclo:applica`, che ha letto il `.env` dello sviluppatore.
+    env: { CICLO_SEGMENTI_FORK: '', ESPERIMENTO: '', ESPERIMENTI_DIR: '' },
   },
   resolve: {
     alias: {

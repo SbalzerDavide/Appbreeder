@@ -193,6 +193,44 @@ describe('eseguiNotte', () => {
     expect(r.esiti).toEqual([{ ramo: 'rosso', esito: 'salta: sopra soglia ma nessuna proposta valida' }])
   })
 
+  it('storico: rigenerato dopo la chiusura della finestra, anche senza rami sopra soglia', async () => {
+    await traffico('rosso', 2)
+    const ordine: string[] = []
+    const storico = vi.fn(async (d: typeof db) => {
+      ordine.push(`storico (finestra chiusa: ${(await ultimaFinestra(d)) === ORA})`)
+      return { rami: ['rosso'] }
+    })
+    const r = await eseguiNotte(db, opz({ storico }))
+    expect(storico).toHaveBeenCalledTimes(1)
+    expect(ordine).toEqual(['storico (finestra chiusa: true)'])
+    expect(r.storico).toEqual(['rosso'])
+  })
+
+  it('storico: lo scrive davvero nella lineage, con la funzione di default', async () => {
+    await traffico('rosso', 2)
+    await eseguiNotte(db, opz())
+    expect(fs.readFileSync(f('lineage', 'rosso', 'STORICO.md'), 'utf8')).toContain('# Storico di rosso')
+    // Il ramo nasce dopo ORA (piantato in beforeEach): la genesi c'è, notti no.
+    expect(JSON.parse(fs.readFileSync(f('lineage', 'rosso', 'storico.json'), 'utf8')).generazioni[0])
+      .toMatchObject({ numero: 0, tipo: 'genesi' })
+  })
+
+  it('storico che fallisce: la notte resta riuscita, l\'errore va nelle note', async () => {
+    await traffico('rosso', 2)
+    const storico = vi.fn(async () => { throw new Error('disco pieno') })
+    const r = await eseguiNotte(db, opz({ storico }))
+    expect(r.chiusa).toBe(true)
+    expect(r.storico).toBeNull()
+    expect(r.note).toContain('storico non aggiornato: disco pieno')
+  })
+
+  it('agente che lancia: niente storico (la finestra resta aperta)', async () => {
+    await traffico('rosso', 3)
+    const storico = vi.fn(async () => ({ rami: [] }))
+    await eseguiNotte(db, opz({ agente: vi.fn<EseguiAgente>(async () => { throw new Error('x') }), storico }))
+    expect(storico).not.toHaveBeenCalled()
+  })
+
   it('agente che lancia: esiti con l\'errore, nessuna applicazione, finestra lasciata aperta', async () => {
     await traffico('rosso', 3)
     const agente = vi.fn<EseguiAgente>(async () => { throw new Error('API 529 overloaded') })

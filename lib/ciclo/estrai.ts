@@ -5,8 +5,11 @@ import { dirRami } from '@/lib/kernel/semi/percorsi'
 import { caricaLibrerie } from '@/lib/kernel/semi/librerie'
 import { validaSeme, type Dichiarazione } from '@/lib/kernel/semi/validatore'
 import { SONDA } from './sonda'
+import { segmentiFork, type Caratteristica } from './segmenti'
 
 export type Demografia = { sex: string; age_band: string; education: string; profession: string }
+/** La demografia che l'agente vede: solo le caratteristiche attive (`CICLO_SEGMENTI_FORK`). */
+export type DemografiaVisibile = Partial<Demografia>
 
 export type EstrattoRamo = {
   id: string
@@ -16,17 +19,28 @@ export type EstrattoRamo = {
   sopraSoglia: boolean
   ultimaSessione: number | null
   dichiarazione: Dichiarazione | null
-  click: { selettore: string; testo: string; n: number; utenti: number }[]
+  /** `perUtente`: click per persona (id interno), per segmentare il comportamento. */
+  click: { selettore: string; testo: string; n: number; utenti: number; perUtente: Record<string, number> }[]
   bozze: { sessione: string; utente: string; selettore: string; testo: string; len: number }[]
   scroll: { sessione: string; max: number }[]
   durate: { sessione: string; ms: number }[]
   errori: { testo: string; n: number }[]
   frustrazione: { rageClick: { selettore: string; sessione: string }[]; sessioniBrevi: number }
-  demografia: Record<string, Demografia>
+  /** Persona (id interno) di ogni sessione del ramo: segmenta durate, scroll e frustrazione. */
+  utenteSessione: Record<string, string>
+  demografia: Record<string, DemografiaVisibile>
+  /** Caratteristiche su cui si può forkare; vuoto = fork spento. */
+  segmentiFork: Caratteristica[]
+  /**
+   * `ultimi`: `{ id, creato_a, autore, modificato_da, modificato_a, dati }`, dal più recente per ultima
+   * attività. `autore` e `modificato_da` sono id interni; null se è la sonda (o nessuno).
+   */
   documenti: { collezione: string; totale: number; nuovi: number; campi: string[]; ultimi: unknown[] }[]
 }
 
-export type Estratto = { da: number; a: number; rami: EstrattoRamo[]; lobby: Record<string, number> }
+export type Estratto = {
+  da: number; a: number; rami: EstrattoRamo[]; lobby: Record<string, number>; segmentiFork: Caratteristica[]
+}
 
 const SOGLIA_SESSIONI = 3
 const SOGLIA_UTENTI = 2
@@ -85,8 +99,14 @@ async function leggiEventi(db: Client, sql: string, args: (string | number)[]): 
 
 const COLONNE = `e.session_id, e.user_id, e.branch_id, e.type, e.selector, e.text, e.path, e.meta, e.client_ts, e.seq, e.created_at`
 const SENZA_SONDA = `e.user_id NOT IN (SELECT id FROM users WHERE nickname = '${SONDA}')`
-/** I documenti creati dalla sonda (health check) non sono memoria del ramo. */
-const DOC_SENZA_SONDA = `autore_utente NOT IN (SELECT id FROM users WHERE nickname = '${SONDA}')`
+/**
+ * I documenti creati dalla sonda (health check) non sono memoria del ramo, a meno che una persona li
+ * abbia poi modificati: allora sono stato condiviso (per esempio i pezzi di partenza che un seme posa
+ * alla prima visita, e la prima visita è stata della sonda).
+ */
+const ID_SONDA = `(SELECT id FROM users WHERE nickname = '${SONDA}')`
+const DOC_SENZA_SONDA = `(autore_utente NOT IN ${ID_SONDA} OR
+  (modificato_da_utente IS NOT NULL AND modificato_da_utente NOT IN ${ID_SONDA}))`
 
 async function documentiRamo(db: Client, ramo: string, da: number, a: number): Promise<EstrattoRamo['documenti']> {
   const colls = await db.execute({
@@ -98,8 +118,11 @@ async function documentiRamo(db: Client, ramo: string, da: number, a: number): P
   for (const c of colls.rows) {
     const collezione = String(c.collezione)
     const ult = await db.execute({
-      sql: `SELECT id, dati, creato_a FROM documenti WHERE ramo = ? AND collezione = ? AND ${DOC_SENZA_SONDA}
-            ORDER BY creato_a DESC, id DESC LIMIT ${MAX_ULTIMI}`,
+      sql: `SELECT id, dati, creato_a, modificato_a,
+                   CASE WHEN autore_utente IN ${ID_SONDA} THEN NULL ELSE autore_utente END AS autore,
+                   CASE WHEN modificato_da_utente IN ${ID_SONDA} THEN NULL ELSE modificato_da_utente END AS modificato_da
+            FROM documenti WHERE ramo = ? AND collezione = ? AND ${DOC_SENZA_SONDA}
+            ORDER BY MAX(creato_a, COALESCE(modificato_a, 0)) DESC, id DESC LIMIT ${MAX_ULTIMI}`,
       args: [ramo, collezione],
     })
     const campi = new Set<string>()
@@ -107,7 +130,14 @@ async function documentiRamo(db: Client, ramo: string, da: number, a: number): P
       let dati: unknown = null
       try { dati = JSON.parse(String(r.dati)) } catch { /* dati illeggibili */ }
       if (dati && typeof dati === 'object' && !Array.isArray(dati)) for (const k of Object.keys(dati)) campi.add(k)
-      return { id: String(r.id), creato_a: Number(r.creato_a), dati }
+      return {
+        id: String(r.id),
+        creato_a: Number(r.creato_a),
+        autore: r.autore === null ? null : String(r.autore),
+        modificato_da: r.modificato_da === null ? null : String(r.modificato_da),
+        modificato_a: r.modificato_a === null ? null : Number(r.modificato_a),
+        dati,
+      }
     })
     out.push({ collezione, totale: Number(c.totale), nuovi: Number(c.nuovi ?? 0), campi: [...campi], ultimi })
   }
@@ -116,13 +146,17 @@ async function documentiRamo(db: Client, ramo: string, da: number, a: number): P
 
 function costruisciRamo(
   id: string, generazione: number, ultimaSessione: number | null, evs: Ev[],
-  demo: Map<string, Demografia>,
+  demo: Map<string, Demografia>, segmenti: Caratteristica[],
 ): Omit<EstrattoRamo, 'documenti'> {
   const sessioni = new Set(evs.map((e) => e.session))
   const utenti = new Set(evs.map((e) => e.user))
 
   const click = [...raggruppa(evs.filter((e) => e.type === 'click'), (e) => `${e.selector}\u0000${e.text ?? ''}`).values()]
-    .map((l) => ({ selettore: l[0].selector, testo: l[0].text ?? '', n: l.length, utenti: new Set(l.map((e) => e.user)).size }))
+    .map((l) => {
+      const perUtente: Record<string, number> = {}
+      for (const e of [...l].sort((x, y) => x.user.localeCompare(y.user))) perUtente[e.user] = (perUtente[e.user] ?? 0) + 1
+      return { selettore: l[0].selector, testo: l[0].text ?? '', n: l.length, utenti: Object.keys(perUtente).length, perUtente }
+    })
     .sort((x, y) => y.n - x.n || x.selettore.localeCompare(y.selettore))
 
   const bozze = [...raggruppa(evs.filter((e) => e.type === 'input'), (e) => `${e.session}\u0000${e.selector}`).values()]
@@ -158,8 +192,17 @@ function costruisciRamo(
   }
   rageClick.sort((x, y) => x.sessione.localeCompare(y.sessione) || x.selettore.localeCompare(y.selettore))
 
-  const demografia: Record<string, Demografia> = {}
-  for (const u of [...utenti].sort()) { const d = demo.get(u); if (d) demografia[u] = d }
+  const utenteSessione: Record<string, string> = {}
+  for (const [s, l] of [...perSessione.entries()].sort(([x], [y]) => x.localeCompare(y))) utenteSessione[s] = l[0].user
+
+  const demografia: Record<string, DemografiaVisibile> = {}
+  for (const u of [...utenti].sort()) {
+    const d = demo.get(u)
+    if (!d) continue
+    const visibile: DemografiaVisibile = {}
+    for (const c of segmenti) visibile[c] = d[c]
+    demografia[u] = visibile
+  }
 
   return {
     id, generazione, sessioni: sessioni.size, utenti: utenti.size,
@@ -167,16 +210,20 @@ function costruisciRamo(
     ultimaSessione, dichiarazione: leggiDichiarazione(id),
     click, bozze, scroll, durate, errori,
     frustrazione: { rageClick, sessioniBrevi: durate.filter((d) => d.ms < SESSIONE_BREVE_MS).length },
-    demografia,
+    utenteSessione, demografia, segmentiFork: [...segmenti],
   }
 }
 
 /**
  * Estrae i segnali della finestra (da, a] di telemetria e documenti, rami vivi, sonda esclusa.
+ * `segmenti`: caratteristiche demografiche visibili all'agente e ammesse per il fork; di default
+ * quelle di `CICLO_SEGMENTI_FORK` (lancia se la variabile ha un valore non valido).
  * Non scrive nulla e non chiude la finestra (`chiudiFinestra`, a notte finita). Lo schema deve
  * esistere (`initSchema`, idempotente: lo chiamano le CLI del ciclo).
  */
-export async function estraiFinestra(db: Client, { da, a }: { da: number; a: number }): Promise<Estratto> {
+export async function estraiFinestra(
+  db: Client, { da, a, segmenti = segmentiFork() }: { da: number; a: number; segmenti?: Caratteristica[] },
+): Promise<Estratto> {
   const rami = (await db.execute(`SELECT id, current_generation FROM branches WHERE status = 'alive' ORDER BY id`)).rows
   const demo = new Map<string, Demografia>()
   for (const r of (await db.execute(`SELECT id, sex, age_band, education, profession FROM users WHERE nickname != '${SONDA}'`)).rows) {
@@ -214,10 +261,10 @@ export async function estraiFinestra(db: Client, { da, a }: { da: number; a: num
   const out: EstrattoRamo[] = []
   for (const r of rami) {
     const id = String(r.id)
-    const base = costruisciRamo(id, Number(r.current_generation), ultime.get(id) ?? null, perRamo.get(id) ?? [], demo)
+    const base = costruisciRamo(id, Number(r.current_generation), ultime.get(id) ?? null, perRamo.get(id) ?? [], demo, segmenti)
     out.push({ ...base, documenti: await documentiRamo(db, id, da, a) })
   }
-  return { da, a, rami: out, lobby }
+  return { da, a, rami: out, lobby, segmentiFork: [...segmenti] }
 }
 
 export type Riepilogo = {
@@ -225,6 +272,8 @@ export type Riepilogo = {
   a: number
   rami: { id: string; sessioni: number; utenti: number; sopraSoglia: boolean }[]
   lobby: Record<string, number>
+  /** Caratteristiche su cui si può forkare; vuoto = fork spento. */
+  segmentiFork: Caratteristica[]
 }
 
 /**
@@ -239,6 +288,7 @@ export function scriviEstratto(dir: string, estratto: Estratto): Riepilogo {
     da: estratto.da, a: estratto.a,
     rami: estratto.rami.map((r) => ({ id: r.id, sessioni: r.sessioni, utenti: r.utenti, sopraSoglia: r.sopraSoglia })),
     lobby: estratto.lobby,
+    segmentiFork: estratto.segmentiFork,
   }
   fs.writeFileSync(path.join(dir, 'riepilogo.json'), JSON.stringify(riepilogo, null, 2))
   for (const r of estratto.rami) {

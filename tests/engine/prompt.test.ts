@@ -55,8 +55,23 @@ describe('prompt dell\'engine', () => {
   })
 
   it('digest.md mette lobby nella forma di riepilogo.json', () => {
-    expect(leggi(file.digest)).toContain('lobby: { <id>: <numero di scelte in lobby> } }')
+    expect(leggi(file.digest)).toContain('lobby: { <id>: <numero di scelte in lobby> }, segmentiFork: [...] }')
     expect(leggi(file.digest)).not.toContain('`lobby`, se presente')
+  })
+
+  it('digest.md descrive i campi per persona e le regole del fork sui segmenti', () => {
+    const testo = leggi(file.digest)
+    for (const campo of ['`utenteSessione`', '`perUtente`', '`segmentiFork`', '{ id, creato_a, autore, modificato_da, modificato_a, dati }'])
+      expect(testo).toContain(campo)
+    expect(testo).toContain('**vuoto = fork spento**')
+    expect(testo).toContain('`<campo>: <valori>`')
+    expect(testo).toContain('**almeno 2 persone distinte in ciascuno dei gruppi confrontati**')
+  })
+
+  it('COSTITUZIONE.md lega il fork alle caratteristiche ammesse e ad almeno 2 persone per gruppo', () => {
+    const testo = leggi(file.costituzione)
+    expect(testo).toContain('`segmentiFork`')
+    expect(testo).toContain('**almeno 2 persone distinte**')
   })
 
   it('COSTITUZIONE.md fissa geni premiati da 2 notti e un gene per notte', () => {

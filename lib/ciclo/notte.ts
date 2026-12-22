@@ -4,12 +4,14 @@ import type { Client } from '@libsql/client'
 import { initSchema } from '../kernel/db'
 import { listAliveBranches } from '../kernel/branches'
 import { dirRami } from '../kernel/semi/percorsi'
+import { dirLavoro } from '../kernel/esperimento'
 import { applicaProposta, type EsitoApplica } from './applica'
 import { archivia, inattivi } from './archivia'
 import { estraiFinestra, scriviEstratto, type Riepilogo } from './estrai'
 import { chiudiFinestra, ultimaFinestra } from './finestra'
 import { forka, type EsitoFork } from './fork'
-import { istantanea, verifica } from './integrita'
+import { scriviStorico } from './storico'
+import { istantanea, verifica, type Istantanea } from './integrita'
 import { riconcilia, type AzioneRiconcilia } from './riconcilia'
 
 /**
@@ -45,6 +47,8 @@ export type OpzioniNotte = {
   giorniInattivita?: number
   applica?: typeof applicaProposta
   fork?: typeof forka
+  /** Rigenera lo storico dei rami a notte chiusa (default `scriviStorico`). */
+  storico?: (db: Client) => Promise<{ rami: string[] }>
   /** Ambiente da cui prendere i segreti da cercare nei file dell'agente (default `process.env`). */
   env?: Record<string, string | undefined>
 }
@@ -60,6 +64,8 @@ export type EsitoNotte = {
   integrita: string[] | null
   /** Riepilogo dell'agente, o il motivo per cui il digest è fallito. */
   digest: { riepilogo: string } | { errore: string } | null
+  /** Rami di cui lo storico è stato rigenerato a notte chiusa; null se non è stato aggiornato. */
+  storico: string[] | null
   note: string[]
 }
 
@@ -126,6 +132,8 @@ export function promptDigest(progetto: string, lavoro: string, giorno: number): 
     '(i percorsi relativi partono da PROGETTO). Consegna la risposta finale secondo lo schema.\n\n' +
     'Nota: in questo ambiente usa lo strumento valida_seme al posto del comando npm ' +
     '(`npm run valida-seme`): gli passi il percorso del file, risponde con errori e avvisi. ' +
+    'Allo stesso modo usa lo strumento guarda al posto di `npm run ciclo:guarda` (ramo, cartella, file): ' +
+    'ti restituisce direttamente le immagini dello schermo. ' +
     'Non hai una shell: per copiare un file leggilo e riscrivilo con lo strumento di scrittura, ' +
     'che può scrivere solo dentro .ciclo/. Con Grep non usare il parametro glob; restringi con path.'
 }
@@ -176,7 +184,8 @@ export async function eseguiNotte(db: Client, opz: OpzioniNotte): Promise<EsitoN
   const applica = opz.applica ?? applicaProposta
   const fork = opz.fork ?? forka
   const esito: EsitoNotte = {
-    esiti: [], finestra: null, chiusa: false, giorno: null, riconciliazione: [], integrita: null, digest: null, note: [],
+    esiti: [], finestra: null, chiusa: false, giorno: null, riconciliazione: [], integrita: null, digest: null,
+    storico: null, note: [],
   }
   const segna = (ramo: string, testo: string) => esito.esiti.push({ ramo, esito: testo })
   // L'agente legge testi degli utenti: un'iniezione potrebbe fargli copiare un segreto in una
@@ -207,13 +216,19 @@ export async function eseguiNotte(db: Client, opz: OpzioniNotte): Promise<EsitoN
   const giorno = opz.giorno ?? await giornoDa(db, a)
   esito.giorno = giorno
 
-  const lavoro = path.posix.join('.ciclo', `notte-${a}`)
+  const lavoro = path.posix.join(dirLavoro(), `notte-${a}`)
   const dir = path.join(opz.progetto, lavoro)
   const riep: Riepilogo = scriviEstratto(dir, await estraiFinestra(db, { da, a }))
 
   const chiudi = async () => {
     await chiudiFinestra(db, { da, a, esecutore: 'cloud' })
     esito.chiusa = true
+    // Lo storico si ricostruisce da capo: un errore qui non tocca la notte, la prossima lo rifà.
+    try {
+      esito.storico = (await (opz.storico ?? scriviStorico)(db)).rami
+    } catch (e) {
+      esito.note.push(`storico non aggiornato: ${messaggio(e)}`)
+    }
   }
 
   if (!riep.rami.some((r) => r.sopraSoglia)) {
@@ -222,10 +237,11 @@ export async function eseguiNotte(db: Client, opz: OpzioniNotte): Promise<EsitoN
     return esito
   }
 
-  // Digest e proposte: l'agente scrive solo in .ciclo/; ogni altro file torna com'era.
-  let albero: string | null = null
+  // Digest e proposte: l'agente scrive solo in .ciclo/; ogni altro file torna com'era (anche nella
+  // repo degli esperimenti, se l'esperimento attivo sta fuori dall'engine).
+  let albero: Istantanea | null = null
   try {
-    albero = istantanea(opz.progetto).albero
+    albero = istantanea(opz.progetto)
   } catch (e) {
     esito.note.push(`integrità non verificata (istantanea fallita): ${messaggio(e)}`)
   }

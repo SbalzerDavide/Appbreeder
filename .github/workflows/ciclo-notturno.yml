@@ -16,7 +16,8 @@
 # che `notte` ha usato (output `sha`). Gira solo sul branch predefinito.
 #
 # Segreti: ANTHROPIC_API_KEY, TURSO_KERNEL_URL, TURSO_KERNEL_TOKEN, SESSION_SECRET, INVITE_CODE,
-# SONDA_PIN. Variabili: CLAUDE_MODEL (default claude-sonnet-5-5), CICLO_BUDGET_USD (default 5).
+# SONDA_PIN. Variabili: CLAUDE_MODEL (default claude-sonnet-5-5), CICLO_BUDGET_USD (default 5),
+# CICLO_SEGMENTI_FORK (default: tutte le caratteristiche; `nessuno` spegne il fork).
 # Ogni passo riceve solo i segreti che gli servono.
 
 name: Ciclo notturno
@@ -117,6 +118,7 @@ jobs:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           CLAUDE_MODEL: ${{ vars.CLAUDE_MODEL || 'claude-sonnet-5-5' }}
           CICLO_BUDGET_USD: ${{ vars.CICLO_BUDGET_USD }}
+          CICLO_SEGMENTI_FORK: ${{ vars.CICLO_SEGMENTI_FORK }}
         # Lo stdout del runner è il riepilogo JSON (i log vanno su stderr); --silent toglie
         # l'intestazione di npm. Uscita diversa da 0 → il job fallisce e non si pubblica nulla.
         run: |

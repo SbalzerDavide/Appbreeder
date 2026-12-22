@@ -4,18 +4,22 @@ import { createSdkMcpServer, query, tool, type HookCallback } from '@anthropic-a
 import { z } from 'zod/v4'
 import { caricaLibrerie, FILE_LIBRERIE_PREDEFINITO } from '../kernel/semi/librerie'
 import { validaSeme } from '../kernel/semi/validatore'
+import { idValido } from '../kernel/semi/percorsi'
+import { createKernelClient } from '../kernel/db'
+import { guardaRamo } from './guarda'
 import { NOME_SEGRETO, type EseguiAgente } from './notte'
 
 /**
  * L'agente del digest via Claude Agent SDK, per l'esecutore cloud. Legge dati scritti dagli
  * utenti (rischio di prompt injection), quindi lavora con il minimo: niente shell né web, lettura
  * dei file del progetto (mai `.git/` né `.env*`), scrittura solo in `.ciclo/`, uno strumento
- * in-process `valida_seme` (solo su file in `.ciclo/`), un ambiente ridotto a un elenco ammesso di
+ * in-process `valida_seme` e `guarda` (lo schermo; solo file in `.ciclo/`), un ambiente ridotto a un elenco ammesso di
  * variabili, e un tetto a turni e spesa. Le stesse regole valgono due volte: hook PreToolUse (gira
  * per ogni chiamata) e `canUseTool` (per quelle che chiedono permesso).
  */
 
 export const STRUMENTO_VALIDA = 'mcp__ciclo__valida_seme'
+export const STRUMENTO_GUARDA = 'mcp__ciclo__guarda'
 const STRUMENTI = ['Read', 'Glob', 'Grep', 'Write', 'Edit']
 const VIETATI = ['Bash', 'WebFetch', 'WebSearch', 'Task', 'NotebookEdit']
 /** Strumento interno del CLI con cui l'agente consegna la risposta di `outputFormat`. */
@@ -111,6 +115,16 @@ export function permesso(cwd: string, nome: string, input: Record<string, unknow
     case STRUMENTO_VALIDA:
       if (!file.path || !inCiclo(cwd, file.path)) return no('valida_seme accetta solo file dentro .ciclo/.')
       return { ok: true }
+    case STRUMENTO_GUARDA: {
+      if (typeof input.ramo !== 'string' || !idValido(input.ramo)) return no('guarda vuole l\'id di un ramo.')
+      for (const campo of ['cartella', 'file'] as const) {
+        if (input[campo] === undefined && campo === 'file') continue
+        const e = esaminaPercorso(cwd, input[campo])
+        if (!e.ok) return e
+        if (!inCiclo(cwd, e.file)) return no('guarda legge e scrive solo dentro .ciclo/.')
+      }
+      return { ok: true }
+    }
     case 'Read':
       if (!file.file_path) return no('Read vuole un file_path dentro il progetto.')
       return { ok: true }
@@ -183,6 +197,33 @@ export const agenteSdk: EseguiAgente = async (prompt, { cwd, modello }) => {
         async ({ path: file }) => {
           const { testo, errore } = esitoValidaSeme(cwd, file)
           return { content: [{ type: 'text', text: testo }], isError: errore }
+        },
+      ),
+      tool(
+        'guarda',
+        'Mostra lo schermo: fotografa la pagina viva di un ramo (senza file) o una tua proposta (file), con i ' +
+          'documenti condivisi attuali del ramo, su desktop (1280×800) e telefono (390×844). Restituisce le immagini ' +
+          'e le salva in cartella come schermo-attuale-*.png o schermo-<nome del file>-*.png. Cartella e file solo dentro .ciclo/.',
+        {
+          ramo: z.string().describe('Id del ramo, come in riepilogo.json.'),
+          cartella: z.string().describe('Cartella dentro .ciclo/ dove salvare le immagini (di solito LAVORO_DIR/<id>).'),
+          file: z.string().optional().describe('HTML proposto dentro .ciclo/; senza, la pagina viva del ramo.'),
+        },
+        async ({ ramo, cartella, file }) => {
+          const db = createKernelClient()
+          try {
+            const immagini = await guardaRamo({ db, cwd, ramo, cartella, file })
+            return {
+              content: [
+                { type: 'text', text: immagini.map((f) => path.relative(cwd, f)).join('\n') },
+                ...immagini.map((f) => ({ type: 'image' as const, data: fs.readFileSync(f).toString('base64'), mimeType: 'image/png' })),
+              ],
+            }
+          } catch (e) {
+            return { content: [{ type: 'text', text: `ERRORE: ${e instanceof Error ? e.message : String(e)}` }], isError: true }
+          } finally {
+            db.close()
+          }
         },
       ),
     ],

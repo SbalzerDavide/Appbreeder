@@ -1,5 +1,6 @@
 // Registra i 10 utenti simulati su un DB kernel nuovo, dal form /register come farebbe una
-// persona, e salva il loro profilo Playwright in .sim-utenti/profiles/<nickname>.json.
+// persona, e salva il loro profilo Playwright in <sim>/profiles/<nickname>.json (<sim> = .sim-utenti,
+// o la cartella sim/ dell'esperimento attivo: npm run esperimento -- attivo).
 // Idempotente: salta chi è già nel DB. Nickname e PIN devono coincidere con PERSONAS in
 // workflow.js; le demografie sono quelle della tabella in SKILL.md.
 // Uso (dalla radice del progetto, server attivo): node .claude/skills/simula-giorni/registra-utenti.mjs
@@ -7,10 +8,12 @@ import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import fs from 'node:fs'
 import path from 'node:path'
+import { percorsiAttivi } from './percorsi.mjs'
 
 const PROJ = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..')
 const BASE = process.env.SIM_BASE_URL || 'http://localhost:3000'
-const PROFILI = path.join(PROJ, '.sim-utenti/profiles')
+const att = percorsiAttivi(PROJ)
+const PROFILI = path.join(att.sim, 'profiles')
 const require = createRequire(path.join(PROJ, 'package.json'))
 
 const envFile = path.join(PROJ, '.env')
@@ -32,10 +35,11 @@ const UTENTI = [
 ]
 
 const invite = env('INVITE_CODE')
-const dbUrl = env('TURSO_KERNEL_URL')
-if (!invite || !dbUrl) { console.error('INVITE_CODE e TURSO_KERNEL_URL servono in .env'); process.exit(1) }
+const dbUrl = att.db
+if (!invite || !dbUrl) { console.error('Servono INVITE_CODE in .env e un DB (ESPERIMENTO o TURSO_KERNEL_URL)'); process.exit(1) }
+console.log('esperimento: ' + (att.esperimento || 'nessuno (percorsi di sempre)'))
 const { createClient } = require('@libsql/client')
-const db = createClient({ url: dbUrl, authToken: env('TURSO_KERNEL_TOKEN') || undefined })
+const db = createClient({ url: dbUrl, authToken: (!att.esperimento && env('TURSO_KERNEL_TOKEN')) || undefined })
 const esistenti = new Set((await db.execute('SELECT nickname FROM users')).rows.map(r => String(r.nickname)))
 
 fs.mkdirSync(PROFILI, { recursive: true })

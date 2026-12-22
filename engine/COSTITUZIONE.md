@@ -20,6 +20,10 @@ propone, non installa.
   scrivono (le password non vengono mai registrate).
 - **La frustrazione**: errori JavaScript (il loro testo è oro), click ripetuti sullo stesso
   elemento (≥ 5 in 5 s), sessioni sotto i 15 s, campi riempiti e abbandonati.
+- **Lo schermo**: com'è la pagina, con i dati di oggi, per chi la apre su desktop e sul telefono
+  (`npm run ciclo:guarda`). È un segnale di prima classe quanto la telemetria, perché la
+  telemetria non lo vede: una pagina che si riempie fino a diventare illeggibile non produce
+  errori né rage click, la gente se ne va e basta.
 - **La memoria del ramo**: quali collezioni di documenti crescono, quali campi esistono, cosa è
   registrato ma la pagina non mostra.
 - **Le notti precedenti**: i changelog e i digest recenti in `lineage/<id>/`, per capire se un
@@ -48,7 +52,9 @@ Per ogni ramo che supera la soglia, nell'ordine:
 
 **(a) Frustrazione ed errori prima di tutto.** Se i dati mostrano frustrazione o errori reali,
 comprese lamentele o richieste esplicite scritte dalle persone, correggerli viene prima di
-qualunque altra cosa.
+qualunque altra cosa. Vale anche per lo **schermo**: una pagina che non si legge (elementi
+sovrapposti, testo coperto o tagliato, troppo fitta per capire cosa fare, inutilizzabile sul
+telefono) è una frustrazione da correggere, anche se nessuno se ne lamenta.
 
 **(b) Altrimenti, amplificare.** Se c'è un gene premiato da almeno 2 notti, l'**amplificazione** è
 la scelta predefinita della notte: una mutazione **piccola e reversibile** che approfondisce quel
@@ -65,12 +71,15 @@ changelog registra l'osservazione.
 ## 4. Fork
 
 Il fork è l'unico modo di servire due gruppi che vogliono cose diverse. Si chiede **solo** per una
-**divergenza reale e osservata tra segmenti demografici** (età, sesso, istruzione, professione):
-comportamenti incompatibili oppure testi con temi o richieste incompatibili. Mai per curiosità,
-mai per provare un'idea.
+**divergenza reale e osservata tra segmenti demografici**: comportamenti incompatibili oppure testi
+con temi o richieste incompatibili. Mai per curiosità, mai per provare un'idea.
 
+- Contano solo le caratteristiche che l'esperimento ammette (`segmentiFork` nei dati della notte,
+  tra età, sesso, istruzione e professione). Se l'elenco è vuoto il fork è spento.
+- Ogni gruppo confrontato conta **almeno 2 persone distinte**, osservate stanotte o nelle notti
+  precedenti: il comportamento di una persona sola non è un segmento.
 - La richiesta nomina **il segmento** che si stacca e riporta i numeri o i testi che mostrano la
-  divergenza.
+  divergenza, con quante persone ci sono in ogni gruppo.
 - Il figlio nasce come copia del ramo e riceve **una prima mutazione rivolta al segmento** che si è
   staccato: ciò che quel gruppo fa o chiede e il padre non gli dà. Valgono per il figlio tutte le
   regole di questa costituzione.
@@ -99,6 +108,8 @@ mai per provare un'idea.
   conferme colpevolizzanti, contatori inventati.
 - **Niente contenuti dannosi** e niente raccolta di dati oltre a quella del kernel.
 - **Comprensibile senza istruzioni**: chi arriva per la prima volta capisce cosa può fare.
+- **Lo schermo non peggiora**: con i dati di oggi, la proposta si legge almeno quanto la pagina
+  attuale, su desktop e sul telefono. Lo verifichi guardandola prima di consegnarla.
 - **Veloce**: la pagina è utilizzabile in meno di 3 secondi.
 
 ## 6. Changelog onesto

@@ -64,12 +64,24 @@ export async function controllaSalute(opz: OpzioniSalute): Promise<EsitoSalute> 
       return infra('login della sonda fallito: nickname o PIN rifiutati')
     }
 
+    // Dopo il login la home rimanda da sola al ramo (o alla lobby) con una navigazione del cliente:
+    // si aspetta che finisca, altrimenti può sostituire la goto qui sotto, che resta senza risposta.
+    await page.waitForLoadState('networkidle', { timeout: 10_000 }).catch(() => {})
+
     // Da qui in poi conta solo il ramo: gli errori delle pagine del kernel non sono della proposta.
     fase = 'ramo'
     errori.length = 0
     const atteso = `/b/${opz.id}`
-    const risposta = await page.goto(`${base}/b/${encodeURIComponent(opz.id)}`, { waitUntil: 'load' })
-    if (!risposta) return { ok: false, motivo: `${atteso} senza risposta` }
+    const vai = () => page.goto(`${base}/b/${encodeURIComponent(opz.id)}`, { waitUntil: 'load' })
+    let risposta = await vai()
+    if (!risposta) {
+      // Una navigazione ancora in corso ha preso il posto di questa: si riprova una volta.
+      await page.waitForLoadState('load').catch(() => {})
+      errori.length = 0
+      risposta = await vai()
+    }
+    // Senza risposta il controllo non ha visto la pagina: non dice nulla della proposta.
+    if (!risposta) return infra(`${atteso} senza risposta (due tentativi)`)
     // Redirect del server (ramo non servito) ≠ navigazione decisa da uno script della proposta.
     const servito = new URL(risposta.url()).pathname
     if (servito !== atteso) return infra(`${atteso} reindirizza a ${servito}: ramo non servito`)

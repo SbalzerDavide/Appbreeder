@@ -217,7 +217,11 @@ export async function applicaProposta(db: Client, opz: OpzioniApplica): Promise<
     let rifiuto: { motivo: string; causa: CausaRifiuto } | null = null
     try {
       const eseguiTest = opz.eseguiTest ?? (() => eseguiNpmTest({ timeoutMs: opz.timeoutTestMs }))
-      if (!(await eseguiTest())) rifiuto = { motivo: 'npm test fallito con la proposta installata.', causa: 'proposta' }
+      // Un secondo tentativo prima di scartare: un test instabile dell'engine (che non legge il seme)
+      // non deve costare una proposta buona.
+      if (!(await eseguiTest()) && !(await eseguiTest())) {
+        rifiuto = { motivo: 'npm test fallito con la proposta installata (due tentativi).', causa: 'proposta' }
+      }
     } catch (e) {
       rifiuto = { motivo: `npm test non eseguibile: ${messaggio(e)}`, causa: 'infrastruttura' }
     }

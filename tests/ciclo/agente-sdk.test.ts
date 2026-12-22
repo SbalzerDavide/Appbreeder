@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { ambienteAgente, budgetUsd, esitoValidaSeme, permesso, STRUMENTO_RISPOSTA, STRUMENTO_VALIDA } from '@/lib/ciclo/agente-sdk'
+import { ambienteAgente, budgetUsd, esitoValidaSeme, permesso, STRUMENTO_GUARDA, STRUMENTO_RISPOSTA, STRUMENTO_VALIDA } from '@/lib/ciclo/agente-sdk'
 
 // Solo le regole pure dell'agente cloud: la sessione SDK vera non gira nei test (niente rete).
 
@@ -182,6 +182,16 @@ describe('permesso', () => {
     expect(ok(STRUMENTO_VALIDA, { path: '/progetto/.git/config' })).toBe(false)
     expect(ok(STRUMENTO_VALIDA, { path: '/progetto/.ciclo/../.env' })).toBe(false)
     expect(ok(STRUMENTO_VALIDA, {})).toBe(false)
+  })
+  it('guarda: un ramo con id valido, cartella e file solo dentro .ciclo/', () => {
+    expect(ok(STRUMENTO_GUARDA, { ramo: 'rosso', cartella: '.ciclo/notte-1/rosso' })).toBe(true)
+    expect(ok(STRUMENTO_GUARDA, { ramo: 'rosso', cartella: '.ciclo/notte-1/rosso', file: '.ciclo/notte-1/rosso/proposta.html' })).toBe(true)
+    expect(ok(STRUMENTO_GUARDA, { ramo: 'rosso', cartella: 'rami/rosso' })).toBe(false)
+    expect(ok(STRUMENTO_GUARDA, { ramo: 'rosso', cartella: '.ciclo' })).toBe(false)
+    expect(ok(STRUMENTO_GUARDA, { ramo: 'rosso', cartella: '.ciclo/x', file: 'rami/rosso/index.html' })).toBe(false)
+    expect(ok(STRUMENTO_GUARDA, { ramo: 'rosso', cartella: '.ciclo/../x' })).toBe(false)
+    expect(ok(STRUMENTO_GUARDA, { ramo: '../rosso', cartella: '.ciclo/x' })).toBe(false)
+    expect(ok(STRUMENTO_GUARDA, { cartella: '.ciclo/x' })).toBe(false)
   })
 })
 

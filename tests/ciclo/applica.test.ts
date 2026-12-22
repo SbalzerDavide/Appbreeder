@@ -154,6 +154,20 @@ describe('applicaProposta', () => {
     expect(unaScartata()).toContain('localStorage')
   })
 
+  it('test falliti una volta e poi passati (test instabile): si ripetono e la proposta va avanti', async () => {
+    let chiamate = 0
+    const esito = await applicaProposta(db, opz({ eseguiTest: async () => ++chiamate > 1 }))
+    expect(chiamate).toBe(2)
+    expect(esito.applicata).toBe(true)
+  })
+
+  it('test falliti due volte: la proposta è scartata dopo il secondo tentativo', async () => {
+    let chiamate = 0
+    const esito = await applicaProposta(db, opz({ eseguiTest: async () => { chiamate++; return false } }))
+    expect(chiamate).toBe(2)
+    expect(esito.applicata).toBe(false)
+  })
+
   it('test falliti → ripristino byte per byte e scartate/<quando>-gen-1.md con motivo, changelog e digest', async () => {
     // Byte non UTF-8 validi: il ripristino deve copiare i byte, non ricodificare testo.
     const originaleGrezzo = Buffer.concat([Buffer.from(ORIGINALE), Buffer.from([0xff, 0xfe, 0x00])])
@@ -321,6 +335,8 @@ describe('applicaProposta', () => {
       const esito = await applicaProposta(db, opz({
         gestisciSegnali: true,
         eseguiTest: async () => {
+          // process.exit è finto: il gate prova i test una seconda volta, ma conta il primo giro.
+          if (installata) return false
           installata = fs.readFileSync(viva(), 'utf8')
           // Il gestore registrato dal gate, chiamato come farebbe Node alla ricezione di SIGTERM
           // (emettere il segnale vero raggiungerebbe anche i gestori del worker di vitest).

@@ -32,7 +32,7 @@ const applicaKo: typeof applicaProposta = async () => ({ applicata: false, motiv
 function opz(applica: typeof applicaProposta, extra = {}) {
   return {
     padre: 'rosso', figlioHtml: '<html>figlio</html>', changelog: 'c', digest: 'd',
-    motivazione: 'Perché sì.', modello: 'm', base: 'http://x', invito: 'i', pin: '1', applica, ...extra,
+    motivazione: 'Perché sì.', segmento: 'sex: F', modello: 'm', base: 'http://x', invito: 'i', pin: '1', applica, ...extra,
   }
 }
 
@@ -102,6 +102,49 @@ describe('forka', () => {
     expect(await conteggio(`SELECT COUNT(*) AS n FROM branches`)).toBe(4)
     expect(fs.existsSync(rami('blu'))).toBe(false)
     expect(fs.existsSync(lineage('blu'))).toBe(false)
+  })
+
+  describe('segmento e caratteristiche attive', () => {
+    async function rifiutoSenzaTracce(extra: object, motivo: RegExp) {
+      const applica = vi.fn(applicaOk)
+      const esito = await forka(db, opz(applica, extra))
+      expect(esito.nato).toBe(false)
+      expect(!esito.nato && esito.motivo).toMatch(motivo)
+      expect((esito as { causa?: string }).causa).toBeUndefined()
+      expect(applica).not.toHaveBeenCalled()
+      expect(await conteggio(`SELECT COUNT(*) AS n FROM branches`)).toBe(1)
+      expect(fs.existsSync(rami('blu'))).toBe(false)
+      expect(fs.existsSync(lineage('blu'))).toBe(false)
+      expect(fs.existsSync(lineage('rosso', 'fork-annullati'))).toBe(false)
+    }
+
+    it('fork spento: rifiuta senza lasciare tracce', async () => {
+      await rifiutoSenzaTracce({ segmenti: [] }, /spento/)
+    })
+
+    it('segmento su una caratteristica spenta: rifiuta senza lasciare tracce', async () => {
+      await rifiutoSenzaTracce({ segmenti: ['sex'], segmento: 'age_band: 55-64, 65+' }, /age_band/)
+    })
+
+    it('segmento che non nomina una caratteristica, o mancante: rifiuta', async () => {
+      await rifiutoSenzaTracce({ segmenti: ['sex'], segmento: 'le donne' }, /sex/)
+      await rifiutoSenzaTracce({ segmenti: ['sex'], segmento: undefined }, /sex/)
+    })
+
+    it('segmento su una caratteristica attiva: il fork nasce', async () => {
+      const esito = await forka(db, opz(applicaOk, { segmenti: ['sex'], segmento: 'sex: F' }))
+      expect(esito).toMatchObject({ nato: true, figlio: 'blu' })
+    })
+
+    it('senza `segmenti` legge CICLO_SEGMENTI_FORK', async () => {
+      const prima = process.env.CICLO_SEGMENTI_FORK
+      process.env.CICLO_SEGMENTI_FORK = 'education'
+      try {
+        await rifiutoSenzaTracce({ segmento: 'sex: F' }, /sex/)
+      } finally {
+        if (prima === undefined) delete process.env.CICLO_SEGMENTI_FORK; else process.env.CICLO_SEGMENTI_FORK = prima
+      }
+    })
   })
 
   it('se la mutazione fallisce annulla il fork e riporta la causa', async () => {

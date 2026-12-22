@@ -7,6 +7,7 @@ import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import fs from 'node:fs'
 import path from 'node:path'
+import { percorsiAttivi } from './percorsi.mjs'
 
 const PROJ = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..')
 const BASE = process.env.SIM_BASE_URL || 'http://localhost:3000'
@@ -17,13 +18,18 @@ const wait = ms => new Promise(r => setTimeout(r, ms))
 const envFile = path.join(PROJ, '.env')
 const dotenv = fs.existsSync(envFile) ? fs.readFileSync(envFile, 'utf8') : ''
 const env = nome => (process.env[nome] || dotenv.match(new RegExp('^' + nome + '=(.*)$', 'm'))?.[1] || '').trim()
+// DB e rami dell'esperimento attivo (o quelli di sempre, senza ESPERIMENTO).
+const att = percorsiAttivi(PROJ)
+console.log('esperimento: ' + (att.esperimento || 'nessuno (percorsi di sempre)'))
 
 // 1) health (attende fino a 60s)
 let healthy = false
+let servito = null
 for (let i = 0; i < 60 && !healthy; i++) {
   try {
     const r = await fetch(BASE + '/api/health')
-    if (r.ok && (await r.text()).includes('"ok":true')) healthy = true
+    const h = r.ok ? await r.json() : null
+    if (h && h.ok === true) { healthy = true; servito = h.esperimento || null }
   } catch {}
   if (!healthy) await wait(1000)
 }
@@ -33,18 +39,23 @@ if (!healthy) {
   process.exit(1)
 }
 console.log('health ok')
+if (servito !== (att.esperimento || null)) {
+  console.error('Il server serve l\'esperimento «' + (servito || 'nessuno') + '», il .env «' + (att.esperimento || 'nessuno') + '».')
+  console.error('Riavvia il server (npm start; il build non serve), poi rilancia questo script.')
+  process.exit(1)
+}
 
 // 2) rami vivi dal DB kernel, e il loro seme in rami/<id>/index.html
 const invite = env('INVITE_CODE')
 if (!invite) { console.error('INVITE_CODE non trovato in .env'); process.exit(1) }
-const dbUrl = env('TURSO_KERNEL_URL')
-if (!dbUrl) { console.error('TURSO_KERNEL_URL non trovato in .env'); process.exit(1) }
+const dbUrl = att.db
+if (!dbUrl) { console.error('Nessun DB: imposta ESPERIMENTO (npm run esperimento -- usa <nome>) o TURSO_KERNEL_URL in .env'); process.exit(1) }
 const { createClient } = require('@libsql/client')
-const db = createClient({ url: dbUrl, authToken: env('TURSO_KERNEL_TOKEN') || undefined })
+const db = createClient({ url: dbUrl, authToken: (!att.esperimento && env('TURSO_KERNEL_TOKEN')) || undefined })
 const alive = (await db.execute("SELECT id FROM branches WHERE status='alive'")).rows.map(r => String(r.id))
 const probeExists = (await db.execute({ sql: 'SELECT 1 FROM users WHERE nickname = ?', args: ['hc_probe'] })).rows.length > 0
 if (alive.length === 0) { console.error('Nessun ramo vivo: pianta un seme con npm run semina -- <percorso>.'); process.exit(1) }
-const ramiDir = path.resolve(PROJ, env('RAMI_DIR') || 'rami')
+const ramiDir = att.rami
 for (const id of alive) {
   if (!fs.existsSync(path.join(ramiDir, id, 'index.html'))) {
     console.error('Il ramo vivo «' + id + '» non ha ' + path.join(ramiDir, id, 'index.html'))

@@ -5,7 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { makeTestDb } from '../kernel/helpers/testdb'
 import { initSchema } from '@/lib/kernel/db'
-import { estraiFinestra } from '@/lib/ciclo/estrai'
+import { estraiFinestra, scriviEstratto } from '@/lib/ciclo/estrai'
 import { ultimaFinestra, chiudiFinestra } from '@/lib/ciclo/finestra'
 
 let db: Client
@@ -96,11 +96,51 @@ describe('estraiFinestra', () => {
     await ev({ s: 's1', u: 'u1', type: 'scroll', text: '30' })
     await ev({ s: 's1', u: 'u1', type: 'scroll', text: '80' })
     const a = (await estraiFinestra(db, { da: DA, a: A })).rami[0]
-    expect(a.click).toEqual([{ selettore: '#ok', testo: 'Ok', n: 3, utenti: 2 }])
+    expect(a.click).toEqual([{ selettore: '#ok', testo: 'Ok', n: 3, utenti: 2, perUtente: { u1: 2, u2: 1 } }])
     expect(a.errori).toEqual([{ testo: 'boom', n: 1 }])
     expect(a.scroll).toEqual([{ sessione: 's1', max: 80 }])
     expect(a.demografia.u1).toEqual({ sex: 'F', age_band: '25-34', education: 'laurea', profession: 'dev' })
     expect(Object.keys(a.demografia).sort()).toEqual(['u1', 'u2'])
+  })
+
+  it('utenteSessione collega ogni sessione del ramo alla sua persona, sonda esclusa', async () => {
+    await utente('u1'); await utente('u2'); await utente('hc', 'hc_probe'); await ramo('a'); await ramo('b')
+    await pv('s1', 'u1', 'a', 2000); await pv('s2', 'u2', 'a', 2000); await pv('s3', 'u1', 'a', 2000)
+    await pv('sb', 'u2', 'b', 2000); await pv('hp', 'hc', 'a', 2000)
+    const r = await estraiFinestra(db, { da: DA, a: A })
+    expect(r.rami[0].utenteSessione).toEqual({ s1: 'u1', s2: 'u2', s3: 'u1' })
+    expect(r.rami[1].utenteSessione).toEqual({ sb: 'u2' })
+  })
+
+  it('demografia: solo le caratteristiche attive; segmentiFork nell\'estratto', async () => {
+    await db.execute(`INSERT INTO users (id, nickname, pin_hash, pin_salt, sex, age_band, education, profession, consent_at, created_at)
+                      VALUES ('u1', 'u1', 'h', 's', 'F', '55-64', 'diploma', 'sanità', 0, 0)`)
+    await ramo('a'); await pv('s1', 'u1', 'a', 2000)
+    const tutte = await estraiFinestra(db, { da: DA, a: A })
+    expect(tutte.segmentiFork).toEqual(['sex', 'age_band', 'education', 'profession'])
+    expect(tutte.rami[0].segmentiFork).toEqual(['sex', 'age_band', 'education', 'profession'])
+    expect(tutte.rami[0].demografia.u1).toEqual({ sex: 'F', age_band: '55-64', education: 'diploma', profession: 'sanità' })
+
+    const soloSesso = await estraiFinestra(db, { da: DA, a: A, segmenti: ['sex'] })
+    expect(soloSesso.segmentiFork).toEqual(['sex'])
+    expect(soloSesso.rami[0].demografia.u1).toEqual({ sex: 'F' })
+
+    const spento = await estraiFinestra(db, { da: DA, a: A, segmenti: [] })
+    expect(spento.segmentiFork).toEqual([])
+    expect(spento.rami[0].demografia).toEqual({ u1: {} })
+    expect(JSON.stringify(spento)).not.toContain('55-64')
+  })
+
+  it('riepilogo.json riporta segmentiFork', async () => {
+    await utente('u1'); await ramo('a')
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'estrai-'))
+    try {
+      const riep = scriviEstratto(dir, await estraiFinestra(db, { da: DA, a: A, segmenti: ['sex', 'education'] }))
+      expect(riep.segmentiFork).toEqual(['sex', 'education'])
+      expect(JSON.parse(fs.readFileSync(path.join(dir, 'riepilogo.json'), 'utf8')).segmentiFork).toEqual(['sex', 'education'])
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
   })
 
   it('rage click e sessioni brevi; durate', async () => {
@@ -119,7 +159,7 @@ describe('estraiFinestra', () => {
     await ramo('a'); await ramo('b')
     for (let i = 0; i < 25; i++) {
       await db.execute({
-        sql: `INSERT INTO documenti (ramo, collezione, id, dati, autore_utente, creato_a) VALUES ('a', 'note', ?, ?, 'segreto', ?)`,
+        sql: `INSERT INTO documenti (ramo, collezione, id, dati, autore_utente, creato_a) VALUES ('a', 'note', ?, ?, 'u9', ?)`,
         args: [`d${i}`, JSON.stringify(i === 24 ? { t: 'x', extra: 1 } : { t: 'x' }), i < 10 ? 10 + i : 5000 + i],
       })
     }
@@ -130,8 +170,10 @@ describe('estraiFinestra', () => {
     expect(d[0]).toMatchObject({ collezione: 'note', totale: 25, nuovi: 15 })
     expect(d[0].ultimi).toHaveLength(20)
     expect(d[0].campi.sort()).toEqual(['extra', 't'])
-    expect(d[0].ultimi[0]).toEqual({ id: 'd24', creato_a: 5024, dati: { t: 'x', extra: 1 } })
-    expect(JSON.stringify(r)).not.toContain('segreto')
+    // L'autore è l'id interno dell'utente, lo stesso di `bozze` e `demografia`.
+    expect(d[0].ultimi[0]).toEqual({
+      id: 'd24', creato_a: 5024, autore: 'u9', modificato_da: null, modificato_a: null, dati: { t: 'x', extra: 1 },
+    })
     expect(r.rami[1].documenti[0]).toMatchObject({ collezione: 'altro', totale: 1, nuovi: 1 })
   })
 
@@ -151,6 +193,35 @@ describe('estraiFinestra', () => {
     expect(d.map((x) => x.collezione)).toEqual(['note'])
     expect(d[0]).toMatchObject({ totale: 2, nuovi: 1, campi: ['t'] })
     expect((d[0].ultimi as { id: string }[]).map((x) => x.id)).toEqual(['vero-nuovo', 'vero-vecchio'])
+  })
+
+  it('un documento della sonda che una persona ha modificato è stato condiviso: si vede, senza autore', async () => {
+    await utente('u1'); await utente('hc', 'hc_probe'); await ramo('a')
+    const doc = (id: string, autore: string, quando: number, da: string | null = null, il: number | null = null) => db.execute({
+      sql: `INSERT INTO documenti (ramo, collezione, id, dati, autore_utente, creato_a, modificato_da_utente, modificato_a)
+            VALUES ('a', 'gettoni', ?, '{"x":0.5}', ?, ?, ?, ?)`,
+      args: [id, autore, quando, da, il],
+    })
+    await doc('g1', 'hc', 10, 'u1', 5000)   // posato dalla sonda, spostato da una persona
+    await doc('g2', 'hc', 11)               // posato dalla sonda, mai toccato
+    await doc('g3', 'hc', 12, 'hc', 13)     // toccato solo dalla sonda
+    await doc('p1', 'u1', 4000)
+    const r = await estraiFinestra(db, { da: DA, a: A })
+    const d = r.rami[0].documenti[0]
+    expect(d).toMatchObject({ collezione: 'gettoni', totale: 2, nuovi: 1 })
+    // Ordine per ultima attività (creazione o modifica), dalla più recente.
+    expect(d.ultimi).toEqual([
+      { id: 'g1', creato_a: 10, autore: null, modificato_da: 'u1', modificato_a: 5000, dati: { x: 0.5 } },
+      { id: 'p1', creato_a: 4000, autore: 'u1', modificato_da: null, modificato_a: null, dati: { x: 0.5 } },
+    ])
+  })
+
+  it('l\'ultimo a modificare un documento, se è la sonda, non compare', async () => {
+    await utente('u1'); await utente('hc', 'hc_probe'); await ramo('a')
+    await db.execute(`INSERT INTO documenti (ramo, collezione, id, dati, autore_utente, creato_a, modificato_da_utente, modificato_a)
+                      VALUES ('a', 'gettoni', 'p1', '{}', 'u1', 10, 'hc', 20)`)
+    const r = await estraiFinestra(db, { da: DA, a: A })
+    expect(r.rami[0].documenti[0].ultimi[0]).toMatchObject({ autore: 'u1', modificato_da: null, modificato_a: 20 })
   })
 
   it('lobby: primo pageview su /b/<id> dopo un pageview su /lobby', async () => {

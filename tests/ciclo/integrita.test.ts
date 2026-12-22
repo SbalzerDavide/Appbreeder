@@ -76,3 +76,92 @@ describe('integrità del progetto durante il digest', () => {
     expect(verifica(repo, albero).integrita).toEqual([])
   })
 })
+
+describe('integrità con .ciclo/ ignorata da git (come nella repo vera)', () => {
+  it('fotografa e verifica anche quando .ciclo/ esiste già', () => {
+    scrivi('.gitignore', '.env\n/.ciclo/\n')
+    scrivi('.ciclo/giorno-1/riepilogo.json', '{}') // l'estrazione scrive prima della fotografia
+    const prima = istantanea(repo)
+    scrivi('.ciclo/giorno-1/r/proposta.html', 'proposta')
+    scrivi('engine/prompt/digest.md', 'prompt cambiato')
+    expect(verifica(repo, prima).ripristinati).toEqual(['engine/prompt/digest.md'])
+    expect(leggi('engine/prompt/digest.md')).toBe('prompt')
+    expect(leggi('.ciclo/giorno-1/r/proposta.html')).toBe('proposta')
+  })
+})
+
+describe('integrità con un esperimento attivo', () => {
+  let esp: string
+  const fe = (...p: string[]) => path.join(esp, ...p)
+  function gitEsp(...args: string[]): string {
+    return execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...args], {
+      cwd: esp, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+    })
+  }
+  function creaEsperimento(base: string) {
+    fs.mkdirSync(path.join(base, 'tavolo', 'rami', 'r'), { recursive: true })
+    fs.writeFileSync(path.join(base, 'tavolo', 'esperimento.json'), '{"nome":"tavolo"}')
+    fs.writeFileSync(path.join(base, 'tavolo', '.gitignore'), 'kernel.db*\nsim/\n')
+    fs.writeFileSync(path.join(base, 'tavolo', 'rami', 'r', 'index.html'), 'gen 3')
+  }
+
+  beforeEach(() => {
+    esp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'esperimenti-')))
+  })
+  afterEach(() => fs.rmSync(esp, { recursive: true, force: true }))
+
+  it('in un\'altra repo: fotografa anche quella e la rimette a posto', () => {
+    gitEsp('init', '-q')
+    creaEsperimento(esp)
+    const env = { ESPERIMENTO: 'tavolo', ESPERIMENTI_DIR: esp }
+    const prima = istantanea(repo, undefined, env)
+    expect(prima.esperimenti).toMatch(/^[0-9a-f]{40,64}$/)
+
+    fs.writeFileSync(fe('tavolo', 'rami', 'r', 'index.html'), 'scritto dall\'agente')
+    fs.writeFileSync(fe('tavolo', 'nuovo.md'), 'nuovo')
+    fs.mkdirSync(fe('tavolo', 'sim'))
+    fs.writeFileSync(fe('tavolo', 'sim', 'state.json'), '{}') // ignorato: fuori dal controllo
+    scrivi('engine/prompt/digest.md', 'prompt cambiato')
+
+    const esito = verifica(repo, prima, undefined, env)
+    const rel = (p: string) => fe(p)
+    expect(esito.integrita.sort()).toEqual(
+      ['engine/prompt/digest.md', rel('tavolo/nuovo.md'), rel('tavolo/rami/r/index.html')].sort(),
+    )
+    expect(esito.rimossi).toEqual([rel('tavolo/nuovo.md')])
+    expect(fs.readFileSync(fe('tavolo', 'rami', 'r', 'index.html'), 'utf8')).toBe('gen 3')
+    expect(fs.existsSync(fe('tavolo', 'nuovo.md'))).toBe(false)
+    expect(fs.existsSync(fe('tavolo', 'sim', 'state.json'))).toBe(true)
+    expect(leggi('engine/prompt/digest.md')).toBe('prompt')
+  })
+
+  it('senza la fotografia della repo esperimenti la verifica si rifiuta', () => {
+    gitEsp('init', '-q')
+    creaEsperimento(esp)
+    const env = { ESPERIMENTO: 'tavolo', ESPERIMENTI_DIR: esp }
+    const { albero } = istantanea(repo, undefined, env)
+    expect(() => verifica(repo, albero, undefined, env)).toThrow(/repo degli esperimenti/)
+  })
+
+  it('un esperimento fuori da una repo git non si può verificare', () => {
+    creaEsperimento(esp)
+    expect(() => istantanea(repo, undefined, { ESPERIMENTO: 'tavolo', ESPERIMENTI_DIR: esp })).toThrow(/git init/)
+  })
+
+  it('dentro la repo dell\'engine basta la fotografia dell\'engine', () => {
+    creaEsperimento(f('esperimenti'))
+    const env = { ESPERIMENTO: 'tavolo', ESPERIMENTI_DIR: f('esperimenti') }
+    const prima = istantanea(repo, undefined, env)
+    expect(prima.esperimenti).toBeUndefined()
+    scrivi('esperimenti/tavolo/rami/r/index.html', 'scritto dall\'agente')
+    expect(verifica(repo, prima, undefined, env).ripristinati).toEqual(['esperimenti/tavolo/rami/r/index.html'])
+    expect(leggi('esperimenti/tavolo/rami/r/index.html')).toBe('gen 3')
+  })
+
+  it('un esperimento in una cartella ignorata da git non si può verificare', () => {
+    scrivi('.gitignore', '.env\nesperimenti/\n')
+    creaEsperimento(f('esperimenti'))
+    expect(() => istantanea(repo, undefined, { ESPERIMENTO: 'tavolo', ESPERIMENTI_DIR: f('esperimenti') }))
+      .toThrow(/ignorat/)
+  })
+})

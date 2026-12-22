@@ -11,6 +11,7 @@ export default async function globalSetup() {
   process.env.TURSO_KERNEL_URL = E2E_DB
   process.env.RAMI_DIR = './.test-tmp/rami'
   process.env.LINEAGE_DIR = './.test-tmp/lineage'
+  process.env.ESPERIMENTO = ''
 
   rmSync('./.test-tmp', { recursive: true, force: true })
   mkdirSync('./.test-tmp', { recursive: true })

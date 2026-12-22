@@ -18,12 +18,15 @@
     "semina": "tsx --env-file-if-exists=.env scripts/semina.ts",
     "ciclo:estrai": "tsx --env-file-if-exists=.env scripts/ciclo-estrai.ts",
     "ciclo:chiudi": "tsx --env-file-if-exists=.env scripts/ciclo-chiudi.ts",
-    "ciclo:integrita": "tsx scripts/ciclo-integrita.ts",
+    "ciclo:integrita": "tsx --env-file-if-exists=.env scripts/ciclo-integrita.ts",
     "ciclo:applica": "tsx --env-file-if-exists=.env scripts/ciclo-applica.ts",
     "ciclo:anteprima": "tsx --env-file-if-exists=.env scripts/ciclo-anteprima.ts",
     "ciclo:fork": "tsx --env-file-if-exists=.env scripts/ciclo-fork.ts",
     "ciclo:archivia": "tsx --env-file-if-exists=.env scripts/ciclo-archivia.ts",
-    "ciclo:notturno": "tsx --env-file-if-exists=.env scripts/ciclo-notturno.ts"
+    "ciclo:notturno": "tsx --env-file-if-exists=.env scripts/ciclo-notturno.ts",
+    "ciclo:storico": "tsx --env-file-if-exists=.env scripts/ciclo-storico.ts",
+    "ciclo:guarda": "tsx --env-file-if-exists=.env scripts/ciclo-guarda.ts",
+    "esperimento": "tsx --env-file-if-exists=.env scripts/esperimento.ts"
   },
   "dependencies": {
     "next": "^15.1.0",

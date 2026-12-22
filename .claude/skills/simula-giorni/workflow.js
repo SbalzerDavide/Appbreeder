@@ -3,7 +3,8 @@ export const meta = {
   description: 'Simula N giorni virtuali di utilizzo e, di notte, il ciclo evolutivo del nucleo (estrai, archivia, digest e proposta, applica e fork, chiudi la finestra)',
 }
 
-// args attesi (vedi SKILL.md): { days, mode, projectDir, simDir, baseUrl, inviteCode, modello? }
+// args attesi (vedi SKILL.md): { days, mode, projectDir, simDir, baseUrl, inviteCode, lavoro?, modello? }
+// simDir e lavoro vengono da `npm run esperimento -- attivo` (sim, lavoro): all'avvio si ricontrollano.
 // Tollera args arrivati come stringa JSON invece che come oggetto.
 let A = args
 if (typeof A === 'string') { try { A = JSON.parse(A) } catch { A = null } }
@@ -17,6 +18,10 @@ const INVITE = A.inviteCode
 // Modello registrato in ogni generazione (`--modello` dei comandi del ciclo).
 const MODELLO = A.modello || 'claude-sonnet-5-5'
 if (!PROJ || !SIM || !INVITE) throw new Error('args.projectDir, args.simDir e args.inviteCode sono obbligatori')
+// Cartella di lavoro delle notti: .ciclo senza esperimento, .ciclo/<nome> con ESPERIMENTO=<nome>.
+const LAVORO = A.lavoro || '.ciclo'
+if (!/^\.ciclo(\/[a-z0-9][a-z0-9-]{0,31})?$/.test(LAVORO)) throw new Error('args.lavoro non valido: ' + LAVORO)
+const HASH = /^[0-9a-f]{40,64}$/
 const SOGLIA_ARCHIVIO = 7
 
 // Personas definite per TRATTI (ritmo, propensione, reazione all'attrito, lobby), mai per gli
@@ -65,7 +70,8 @@ const RECIPE = [
   '- PROFILI PERSISTENTI: ogni utente ha (o avra) uno storageState in ' + SIM + '/profiles/<nickname>.json. Se il file esiste: browser.newContext({ storageState: path }) — l\'utente ha cookie di sessione valido e il localStorage delle visite precedenti. Se non esiste o la sessione risulta scaduta (si finisce su /invito o /login): context fresco, goto "' + BASE + '/?invite=' + INVITE + '", poi goto "' + BASE + '/login", compila input[name="nickname"] e input[name="pin"], submit. TUTTI gli utenti sono GIA registrati: non registrare mai nessuno.',
   '- FINE di OGNI sessione (obbligatorio): page.goto("about:blank") → waitForTimeout(800) → context.storageState({ path: <path profilo> }) → context.close(). Il goto flusha il beacon di telemetria; lo storageState conserva cookie e localStorage per i giorni successivi.',
   '- Arrivo in app: goto "' + BASE + '/" → con un solo ramo vivo si atterra su /b/<id>; con piu rami compare la LOBBY (/lobby, titolo "Scegli"): ogni ramo e una card-link a[href^="/b/"] con nome, generazione e anteprima. Scegli la card secondo la persona e cliccala (non digitare l\'URL del ramo).',
-  '- L\'APP EVOLVE OGNI NOTTE: la pagina di oggi puo essere diversa da ieri. Prima di scrivere lo script, osserva davvero il DOM di oggi (page.content() o screenshot con un context usa-e-getta) e adatta il comportamento della persona a cio che trovi: premia con piu engagement le novita che servono alla persona, punisci con disinteresse o uscita cio che la confonde. Se la pagina e rotta (errore, pagina bianca): e un dato — la persona si frustra e se ne va; non tentare MAI di aggiustare nulla.',
+  '- L\'APP EVOLVE OGNI NOTTE: la pagina di oggi puo essere diversa da ieri. Prima di scrivere lo script, GUARDA LO SCHERMO di oggi come lo vedrebbe la persona: uno script di sola osservazione apre un context con il suo profilo, BLOCCA la telemetria (context.route("**/api/telemetry**", r => r.abort())), va su "' + BASE + '/", aspetta 1500 ms, fa page.screenshot({ path: "' + SIM + '/schermo-dayN-gK.png", fullPage: true }) e chiude SENZA salvare lo storageState. Guarda l\'immagine con Read. Puoi leggere anche il DOM, ma la persona conosce solo cio che si VEDE: un testo coperto da altri elementi non lo legge, un elemento nascosto o coperto non lo clicca, cio che non capisce guardando non lo usa.',
+  '- Adatta il comportamento della persona a cio che vede: premia con piu engagement le novita che servono alla persona, punisci con disinteresse o uscita cio che la confonde. Se lo schermo e confuso, illeggibile o troppo fitto, la persona reagisce come farebbe davvero (sessione breve, se ne va, oppure, se e tipo da scrivere, scrive nella pagina che non si capisce niente). Se la pagina e rotta (errore, pagina bianca): e un dato — la persona si frustra e se ne va; non tentare MAI di aggiustare nulla.',
   '- Ritmo umano: pause 400-2500ms tra azioni, digitazione 60-150ms/carattere. Sessioni tra 8 e 50 secondi (i bounce anche meno). L\'intera esecuzione deve stare sotto ~4 minuti: piu sessioni dello stesso utente vanno in sequenza riusando il profilo.',
 ].join('\n')
 
@@ -76,7 +82,7 @@ function interactionPrompt(day, entries, groupIdx) {
   }).join('\n')
   return 'Simuli utenti umani reali (giorno ' + day + ' di ' + DAYS + ' di questa corsa; tempo compresso) su un\'app locale che evolve guidata dalla telemetria comportamentale.\n\n' + RECIPE +
     '\n\nUTENTI DI OGGI (gruppo ' + groupIdx + ', eseguili in sequenza, ciascuno con il numero di sessioni indicato):\n' + userLines +
-    '\n\nOUTPUT finale (max 8 righe, italiano): per ogni utente — cosa ha trovato oggi, cosa ha fatto, reazione (soddisfatto/indifferente/frustrato), eventuali errori dell\'app visti.'
+    '\n\nOUTPUT finale (max 8 righe, italiano): per ogni utente — cosa ha visto sullo schermo e cosa ha trovato oggi, cosa ha fatto, reazione (soddisfatto/indifferente/frustrato), eventuali errori dell\'app visti.'
 }
 
 // --- La notte: il nucleo dell'engine ----------------------------------------------------------
@@ -94,6 +100,7 @@ function interactionPrompt(day, entries, groupIdx) {
 //   4. per ramo: `ciclo:applica`, poi l'eventuale `ciclo:fork`;
 //   5. `ciclo:chiudi`: la finestra si chiude solo a notte finita (o subito, senza rami sopra
 //      soglia). Una notte interrotta prima lascia la finestra aperta: la notte dopo la rilegge.
+//   6. `ciclo:storico`: lo storico dei rami in lineage/<id>/, rigenerato da capo dopo la chiusura.
 
 const STATO = 'node .claude/skills/simula-giorni/stato.mjs'
 
@@ -165,12 +172,27 @@ function digestPrompt(giorno, dir) {
 const timeline = []
 let giornoAss = null // giorno virtuale assoluto dell'ultima notte registrata in state.json
 
-if (MODE === 'full') {
-  const r = await esegui([STATO + ' leggi ' + SIM], 'stato iniziale', 'Avvio')
-  const s = r && r[0]
-  if (!s || !Number.isInteger(s.day)) throw new Error('Lettura di state.json fallita: ' + erroreEsecutore(s, 'stato.mjs leggi'))
-  giornoAss = s.day
-  log('Stato iniziale: ultimo giorno virtuale ' + giornoAss)
+{
+  // L'esperimento attivo (.env) deve essere quello degli args: mai profili o notti di un altro.
+  const comandi = ['npm run esperimento -- attivo']
+  if (MODE === 'full') comandi.push(STATO + ' leggi ' + SIM)
+  const r = await esegui(comandi, 'stato iniziale', 'Avvio')
+  const att = r && r[0]
+  if (!att || typeof att.lavoro !== 'string' || typeof att.sim !== 'string') {
+    throw new Error('Lettura dell\'esperimento attivo fallita: ' + erroreEsecutore(att, 'esperimento attivo'))
+  }
+  const senzaBarra = p => String(p).replace(/\/+$/, '')
+  if (att.lavoro !== LAVORO || senzaBarra(att.sim) !== senzaBarra(SIM)) {
+    throw new Error('args.simDir e args.lavoro (' + SIM + ', ' + LAVORO + ') non sono quelli dell\'esperimento attivo (' +
+      att.sim + ', ' + att.lavoro + '): rileggili da npm run esperimento -- attivo')
+  }
+  log('Esperimento: ' + (att.esperimento || 'nessuno (percorsi di sempre)'))
+  if (MODE === 'full') {
+    const s = r[1]
+    if (!s || !Number.isInteger(s.day)) throw new Error('Lettura di state.json fallita: ' + erroreEsecutore(s, 'stato.mjs leggi'))
+    giornoAss = s.day
+    log('Stato iniziale: ultimo giorno virtuale ' + giornoAss)
+  }
 }
 
 for (let day = 1; day <= DAYS; day++) {
@@ -190,7 +212,7 @@ for (let day = 1; day <= DAYS; day++) {
   if (MODE === 'solo-utenti') { timeline.push({ giorno: day, action: 'solo-interazioni', utenti: roster.length }); continue }
 
   const giorno = giornoAss + 1
-  const dir = '.ciclo/giorno-' + giorno
+  const dir = LAVORO + '/giorno-' + giorno
   const estrai = (da, a) => 'npm run ciclo:estrai -- --out ' + dir + ' --da ' + da + (a === undefined ? '' : ' --a ' + a)
   const segna = (ev) => timeline.push(Object.assign({ giorno: day, day: giorno }, ev))
 
@@ -235,12 +257,23 @@ for (let day = 1; day <= DAYS; day++) {
     segna(Object.assign({ branch: id, action: 'salta' }, numeri[id], motivo ? { motivo } : {}))
   }
   // 5. Chiusura della finestra, solo a notte finita.
+  // Poi lo storico dei rami (lineage/<id>/STORICO.md e storico.json), rigenerato da capo: un suo
+  // errore resta nella timeline e non ferma la corsa (la notte dopo lo rifà).
   const chiudiNotte = async () => {
-    const r = await esegui(['npm run ciclo:chiudi -- --da ' + finestra.da + ' --a ' + finestra.a + ' --esecutore locale'], 'g' + day + ':chiudi', ph)
+    const r = await esegui([
+      'npm run ciclo:chiudi -- --da ' + finestra.da + ' --a ' + finestra.a + ' --esecutore locale',
+      'npm run ciclo:storico',
+    ], 'g' + day + ':chiudi', ph)
     const c = r && r[0]
     if (!c || typeof c.chiusa !== 'boolean') {
       log('Giorno ' + day + ': finestra NON chiusa (la prossima notte la rilegge) — ' + erroreEsecutore(c, 'ciclo:chiudi'))
       segna({ action: 'finestra non chiusa', motivo: erroreEsecutore(c, 'ciclo:chiudi') })
+      return
+    }
+    const st = r[1]
+    if (!st || !Array.isArray(st.rami)) {
+      log('Giorno ' + day + ': storico NON aggiornato — ' + erroreEsecutore(st, 'ciclo:storico'))
+      segna({ action: 'storico non aggiornato', motivo: erroreEsecutore(st, 'ciclo:storico') })
     }
   }
 
@@ -267,18 +300,20 @@ for (let day = 1; day <= DAYS; day++) {
     riep = r2
   }
   const ist = pr && pr[prepara.length - 1]
-  const alberoPrima = ist && typeof ist.albero === 'string' && /^[0-9a-f]{40,64}$/.test(ist.albero) ? ist.albero : null
+  const alberoPrima = ist && typeof ist.albero === 'string' && HASH.test(ist.albero) ? ist.albero : null
+  // Con un esperimento in un'altra repo git c'è anche la sua fotografia.
+  const alberoEsp = ist && typeof ist.esperimenti === 'string' && HASH.test(ist.esperimenti) ? ist.esperimenti : null
   if (!alberoPrima) {
     log('Giorno ' + day + ': istantanea d\'integrità fallita, il digest gira senza verifica — ' + erroreEsecutore(ist, 'ciclo:integrita'))
     segna({ action: 'integrita non verificata', motivo: erroreEsecutore(ist, 'ciclo:integrita istantanea') })
   }
 
-  // L'agente scrive solo in .ciclo/giorno-<N>/<id>/.
+  // L'agente scrive solo in <LAVORO>/giorno-<N>/<id>/ (dentro .ciclo/).
   const dig = await agent(digestPrompt(giorno, dir), { label: 'g' + day + ':digest+proposta', phase: ph, model: 'sonnet', effort: 'high', schema: DIGEST_SCHEMA })
 
   // Integrità: ogni file cambiato fuori da .ciclo/ durante il digest torna com'era.
   if (alberoPrima) {
-    const v = await esegui(['npm run ciclo:integrita -- verifica ' + alberoPrima], 'g' + day + ':integrita', ph)
+    const v = await esegui(['npm run ciclo:integrita -- verifica ' + alberoPrima + (alberoEsp ? ' ' + alberoEsp : '')], 'g' + day + ':integrita', ph)
     const vi = v && v[0]
     if (vi && Array.isArray(vi.integrita)) {
       if (vi.integrita.length > 0) {

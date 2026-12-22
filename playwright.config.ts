@@ -17,6 +17,8 @@ export default defineConfig({
       // Stessi valori impostati in global-setup.ts, dove si pianta il seme di esempio.
       RAMI_DIR: './.test-tmp/rami',
       LINEAGE_DIR: './.test-tmp/lineage',
+      // I test e2e non girano mai dentro un esperimento del .env.
+      ESPERIMENTO: '',
       INVITE_CODE: 'e2e-invito',
       SESSION_SECRET: 'e2e-session-secret-long-enough-for-tests',
       ADMIN_TOKEN: 'e2e-admin',
