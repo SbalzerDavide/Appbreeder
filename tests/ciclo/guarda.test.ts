@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { conRamoFinto, documentiAnteprima, guardaPagina, scriptRamoFinto, type DocAnteprima } from '@/lib/ciclo/guarda'
+import { conRamoFinto, documentiAnteprima, guardaPagina, guardaRamo, personaConPiuStoria, rigaFoto, scriptRamoFinto, type DocAnteprima } from '@/lib/ciclo/guarda'
 import { makeTestDb } from '../kernel/helpers/testdb'
 
 const doc = (id: string, creato_a: number, dati: object = {}): DocAnteprima => ({
@@ -86,7 +86,43 @@ describe('guardaPagina', () => {
     const immagini = await guardaPagina({
       html, documenti: { note: [doc('a', 1, { t: 'ciao' })] }, uscita: path.join(tmp, 'schermo'),
     })
-    expect(immagini.map((f) => path.basename(f))).toEqual(['schermo-desktop.png', 'schermo-mobile.png'])
-    for (const f of immagini) expect(fs.statSync(f).size).toBeGreaterThan(1000)
+    expect(immagini.map((f) => path.basename(f.file))).toEqual(['schermo-desktop.png', 'schermo-mobile.png'])
+    for (const f of immagini) expect(fs.statSync(f.file).size).toBeGreaterThan(1000)
+  }, 60_000)
+
+  it('guardaRamo mostra la pagina a una persona nuova e a chi ha più storia, con la sua altezza', async () => {
+    const { client, cleanup } = await makeTestDb()
+    try {
+      const { initSchema } = await import('@/lib/kernel/db')
+      await initSchema(client)
+      for (const [id, nick] of [['u1', 'u1'], ['u2', 'u2'], ['s', 'hc_probe']]) await client.execute({
+        sql: `INSERT INTO users (id, nickname, pin_hash, pin_salt, sex, age_band, education, profession, consent_at, created_at)
+              VALUES (?, ?, 'h', 's', 'F', '25-34', 'laurea', 'dev', 0, 0)`, args: [id, nick],
+      })
+      const ins = (id: string, u: string) => client.execute({
+        sql: `INSERT INTO documenti (ramo, collezione, id, dati, autore_utente, creato_a) VALUES ('rosso', 'note', ?, '{}', ?, 1)`, args: [id, u],
+      })
+      for (const i of [1, 2, 3, 4]) await ins(`s${i}`, 's')
+      for (const i of [1, 2, 3]) await ins(`a${i}`, 'u1')
+      await ins('b1', 'u2')
+      expect(await personaConPiuStoria(client, 'rosso')).toBe('u1')
+      expect(await personaConPiuStoria(client, 'altro')).toBeNull()
+
+      const html = `<!doctype html><html><head><title>t</title><meta name="viewport" content="width=device-width"></head><body style="margin:0"><script>
+        ramo.elenca('note').then(function (d) { d.forEach(function (x) { if (x.mio && x.autore === ramo.io()) { var e = document.createElement('div'); e.style.height = '1000px'; document.body.appendChild(e) } }) })
+      </script></body></html>`
+      fs.mkdirSync(path.join(tmp, 'rami', 'rosso'), { recursive: true })
+      fs.writeFileSync(path.join(tmp, 'rami', 'rosso', 'index.html'), html)
+      const opz = { db: client, cwd: tmp, ramo: 'rosso', cartella: '.ciclo/x', env: { RAMI_DIR: path.join(tmp, 'rami') } }
+      const foto = await guardaRamo(opz)
+      expect(foto.map((f) => [path.basename(f.file), f.altezza])).toEqual([
+        ['schermo-attuale-desktop.png', 800], ['schermo-attuale-mobile.png', 844],
+        ['schermo-attuale-storia-desktop.png', 3000], ['schermo-attuale-storia-mobile.png', 3000],
+      ])
+      expect(rigaFoto(foto[3], tmp)).toBe('.ciclo/x/schermo-attuale-storia-mobile.png (pagina alta 3000 px, 3.6 schermate, fotografia tagliata a 2400 px)')
+      const sua = await guardaRamo({ ...opz, come: 'u2' })
+      expect(sua.map((f) => [path.basename(f.file), f.altezza])).toEqual([['schermo-attuale-persona-desktop.png', 1000], ['schermo-attuale-persona-mobile.png', 1000]])
+      await expect(guardaRamo({ ...opz, come: 's' })).rejects.toThrow('Persona sconosciuta')
+    } finally { cleanup() }
   }, 60_000)
 })

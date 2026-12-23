@@ -45,15 +45,28 @@ inventarlo: rispondi con `rami: []` e spiega cosa manca in `riepilogo`.
    caratteristiche demografiche su cui questo esperimento ammette il fork (tra `sex`,
    `age_band`, `education`, `profession`); **vuoto = fork spento**.
 4. Per ogni ramo **sopra soglia**:
-   - `ESTRATTO_DIR/estratto-<id>.json` (descritto sotto);
+   - `ESTRATTO_DIR/estratto-<id>.json`: la notte appena chiusa (descritto sotto);
+   - `ESTRATTO_DIR/storia-<id>.json`: tutta la vita del ramo fino a stanotte (descritto sotto);
+   - `lineage/<id>/STORICO.md`, se c'è: il riepilogo di ciò che è già stato fatto, una riga per
+     notte con l'esito e una scheda per generazione (tipo, leve mosse, motivo, uso). Leggilo prima
+     dei changelog: dice quali strade sono già state prese e com'è andata;
    - `rami/<id>/index.html`: il file attuale del ramo, la base di ogni proposta;
    - **lo schermo del ramo**, come lo vede chi lo apre oggi:
-     `npm run ciclo:guarda -- <id> --cartella LAVORO_DIR/<id>` scrive
-     `LAVORO_DIR/<id>/schermo-attuale-desktop.png` e `schermo-attuale-mobile.png` (pagina viva
-     con tutti i documenti condivisi attuali, su desktop 1280×800 e telefono 390×844). Guardale
-     con Read. La telemetria non vede il disordine visivo: lo vedi solo qui;
-   - gli ultimi 3 changelog del ramo, `lineage/<id>/gen-<N>/changelog.md` con gli N più alti; se
-     ti serve il dettaglio per confrontare le notti, anche i `digest.md` accanto. Entrambi aprono
+     `npm run ciclo:guarda -- <id> --cartella LAVORO_DIR/<id>` fotografa la pagina viva con tutti
+     i documenti condivisi attuali, su desktop (1280×800) e telefono (390×844), con due sguardi:
+     - `schermo-attuale-desktop.png` e `schermo-attuale-mobile.png`: una **persona nuova**, che nel
+       ramo non ha ancora lasciato niente;
+     - `schermo-attuale-storia-desktop.png` e `schermo-attuale-storia-mobile.png`: la **persona con
+       più documenti** nel ramo. Ciò che la pagina mostra solo a chi ha già una storia si vede qui.
+
+     Guardale tutte con Read. Per ognuna il comando stampa anche quanto è alta la pagina, in pixel
+     e in schermate. Con `--come <utente>` (un id di `storia-<id>.json`) la vedi con gli occhi di
+     quella persona, in `schermo-attuale-persona-*.png`: utile per confrontare due gruppi. Le
+     preferenze salvate nel browser (`ramo.locale`) non ci sono: la pagina si comporta come alla
+     prima apertura su quel dispositivo. La telemetria non vede il disordine visivo: lo vedi solo qui;
+   - gli ultimi 3 changelog del ramo, `lineage/<id>/gen-<N>/changelog.md` con gli N più alti, e
+     quelli più vecchi che lo storico ti fa sembrare utili; se ti serve il dettaglio per
+     confrontare le notti, anche i `digest.md` e le pagine `index.html` accanto. I primi due aprono
      con `quando: <ISO>` (e `giorno: <N>`): la data della notte che li ha scritti;
    - la memoria delle notti non registrate, in `lineage/<id>/`. I nomi dei file iniziano con il
      momento della notte (`2026-11-16T03-10-00-000Z...`): in ordine alfabetico sono in ordine di
@@ -70,7 +83,8 @@ inventarlo: rispondi con `rami: []` e spiega cosa manca in `riepilogo`.
 
 ### Cosa c'è in `estratto-<id>.json`
 
-Tutto riguarda la finestra `da`–`a` e le sole pagine del ramo.
+Tutto riguarda la finestra `da`–`a` e le sole pagine del ramo. Per il resto della vita del ramo c'è
+`storia-<id>.json`.
 
 Una **sessione** è un cookie di accesso, non una visita: dura finché la persona non esce e può
 coprire più visite, anche in giorni diversi. Quindi `durate` misura il tempo dal primo all'ultimo
@@ -102,6 +116,28 @@ dai salti nel tempo degli eventi, non dal numero di sessioni.
   non ti vengono mostrate), per segmentare ogni segnale (chi usa cosa, chi scrive cosa, chi se ne
   va). Con il fork spento è vuota per ogni persona.
 - `segmentiFork`: lo stesso elenco di `riepilogo.json`.
+- **L'uso**, dalle visite (le sezioni qui sotto sono vuote per le notti registrate prima che il
+  kernel raccogliesse questi dati). Una **visita** è un'apertura della pagina, a differenza della
+  sessione; le **azioni** sono click, input (uno per campo), trascinamenti (`drag`), invii e
+  scroll (uno per visita), scritte come `<tipo> <selettore>`, per esempio `click #invia`.
+  - `visite`: `[{ visita, sessione, utente, inizio, ms, azioni, dispositivo, prime, ultima }]`,
+    le 60 più recenti; `visiteTotali` quante erano in tutto. `ms` dal primo all'ultimo evento
+    della visita, `azioni` quante, `prime` le prime 5, `ultima` l'ultima prima di andarsene.
+    `dispositivo`: `telefono` se lo schermo del dispositivo è largo al massimo 600 px,
+    `desktop` altrimenti, `null` se non registrato.
+  - `dispositivi`: `{ <utente>: { telefono, desktop, schermi } }`, visite per dispositivo e fino
+    a 3 dimensioni della finestra (`"390x844"`): chi usa davvero la pagina sul telefono.
+  - `percorsi`: `[{ sequenza: [a, b, c], n, utenti }]`, le 15 sequenze di tre azioni consecutive
+    più frequenti, viste in almeno 2 visite: come si usa la pagina, non solo quanto.
+  - `campi`: `[{ selettore, scritte, inviate, abbandonate, perUtente }]`. `scritte`: visite in cui
+    si è digitato nel campo; `inviate`: bozze inviate (il campo si è svuotato dopo un click o
+    Invio, o la pagina ha salvato un documento entro 3 s dall'ultima digitazione; un campo che la
+    pagina salva a ogni tasto conta un invio per digitazione continua); `abbandonate`: visite
+    finite con testo nel campo non inviato. Il testo delle bozze resta in `bozze`.
+  - `trascinamenti`: `{ totale, utenti, perSelettore: [{ selettore, n, utenti, distanzaMedia }] }`,
+    distanza in px. Un trascinamento non conta come click.
+  - `esitazioni`: `[{ selettore, n, utenti, msMedi }]`, pause di almeno 8 s senza azioni (con la
+    pagina visibile), per l'elemento dell'azione che le ha interrotte; `esitazioniTotali`.
 - `documenti`: `[{ collezione, totale, nuovi, campi, ultimi }]`, la memoria condivisa del ramo per
   collezione: documenti in tutto, creati nella finestra, nomi dei campi presenti, i documenti
   toccati più di recente (al massimo 20, dal più recente per creazione o modifica) come
@@ -110,8 +146,30 @@ dai salti nel tempo degli eventi, non dal numero di sessioni.
   posato il seme alla prima visita del controllo automatico, non una persona; compare perché una
   persona l'ha poi modificato.
 
+### Cosa c'è in `storia-<id>.json`
+
+Numeri e documenti dalla nascita del ramo a stanotte compresa, sonda esclusa. In una notte passano
+poche persone: ciò che cresce piano, un elemento che non si usa più, una differenza tra gruppi si
+vedono qui. Le notti sono numerate da 1 (`notte`): è un conteggio delle finestre, può non coincidere
+con `GIORNO`.
+
+- `nottiTotali`; `notti`: `[{ notte, a, inCorso, generazione, sessioni, persone, documenti }]`, le
+  ultime 60. `generazione` è la pagina che le persone hanno usato quella notte, `documenti` quanti ne
+  sono nati per collezione; `inCorso: true` è stanotte.
+- `elementi`: `[{ selettore, n, persone, notti, primaGenerazione, ultimaGenerazione, nStanotte }]`, i
+  60 elementi più cliccati di sempre: se ciò che una generazione ha introdotto è poi stato usato.
+- `personeTotali`; `persone`: `[{ utente, notti, ultimaNotte, telefono, desktop, click, documenti,
+  demografia }]`, dalla più assidua: quanto un segnale viene da molti o sempre dagli stessi.
+  `telefono` e `desktop` contano le aperture della pagina.
+- `gruppi`: `{ <caratteristica>: { <valore>: { persone, notti, click, documenti } } }`, per ogni
+  caratteristica di `segmentiFork`: click per elemento e documenti per collezione con `n`, `persone`
+  distinte e `lunghezzaMedia` dei testi. È il punto di partenza per cercare una divergenza.
+- `documenti`: `[{ collezione, totale, elenco: [{ id, notte, autore, dati }] }]`, dal più vecchio, gli
+  ultimi 200 per collezione, con i testi tagliati a 300 caratteri. Una pagina può usare lo stesso
+  `id` in collezioni diverse per legare i documenti.
+
 `<utente>` è sempre lo stesso identificativo interno, in `bozze`, `click.perUtente`,
-`utenteSessione`, `demografia`, `documenti.ultimi[].autore` e `.modificato_da`: è così che colleghi un segnale a un
+`utenteSessione`, `demografia`, `documenti.ultimi[].autore` e `.modificato_da`, e in `storia-<id>.json`: è così che colleghi un segnale a un
 gruppo. Non scriverlo mai nei file del ramo, né nei changelog o nei digest come dato personale:
 nei testi parla di gruppi («3 persone con education diploma»), non di identificativi.
 
@@ -119,22 +177,27 @@ nei testi parla di gruppi («3 persone con education diploma»), non di identifi
 
 Ricava, citando i numeri:
 
-- **uso**: sessioni e persone; elementi usati e da quante persone; elementi del file mai toccati;
-  permanenza e scroll; con più rami vivi, le scelte in lobby (`lobby` di `riepilogo.json`);
+- **uso**: sessioni e persone; visite (quante, quanto durano, con cosa iniziano e dove finiscono);
+  dispositivi (chi usa il telefono); i percorsi più frequenti; elementi usati e da quante persone;
+  trascinamenti; elementi del file mai toccati; permanenza e scroll; con più rami vivi, le scelte
+  in lobby (`lobby` di `riepilogo.json`);
 - **testi**: per campo, cosa hanno scritto le persone (inviato o abbandonato); temi ricorrenti,
   richieste o lamentele rivolte alla pagina, reazioni positive o negative;
-- **schermo**: cosa vede una persona che apre la pagina oggi, su desktop e telefono. La pagina si
+- **schermo**: cosa vede oggi una persona nuova e cosa vede chi ha più storia, su desktop e
+  telefono, e quanto è alta la pagina per ciascuna. La pagina si
   legge? Elementi sovrapposti, testo coperto, tagliato o fuori schermo, pagina troppo fitta per
   capire cosa fare, elementi troppo piccoli da toccare sul telefono. Descrivi cosa vedi, non cosa
   il codice dovrebbe mostrare;
 - **errori e frustrazione**: testi degli errori, rage click (su quale elemento), sessioni brevi,
+  campi abbandonati più spesso che inviati, esitazioni ripetute sullo stesso elemento,
   e i problemi dello **schermo** (vedi sopra);
 - **memoria**: quali collezioni crescono; campi e documenti registrati ma che il file non mostra
   (confronta `documenti` con il codice di `index.html`);
 - **segmenti**: gli stessi segnali divisi per gruppi demografici (solo le caratteristiche di
   `segmentiFork`), e le differenze tra gruppi nel comportamento o nei temi scritti, **con quante
-  persone distinte ci sono in ogni gruppo**;
-- **confronto** con le notti precedenti (changelog e digest recenti): cosa è nuovo, cosa cresce,
+  persone distinte ci sono in ogni gruppo**. Confrontali stanotte e su tutta la storia (`gruppi` e
+  `documenti` di `storia-<id>.json`), e scrivi cosa trovi anche quando non c'è divergenza;
+- **confronto** con le notti precedenti (storico, storia, changelog e digest): cosa è nuovo, cosa cresce,
   cosa cala, se gli elementi introdotti di recente vengono usati o ignorati;
 - **geni premiati**, secondo la costituzione: ognuno con le notti in cui è stato osservato;
 - **decisione**: priorità (a), (b) o (c), e se chiedi il fork.
@@ -156,8 +219,8 @@ Applica le priorità della costituzione e scrivi la nuova versione **completa** 
   generazione viene comunque registrata e il changelog spiega perché.
 - **Guarda la proposta prima di consegnarla** (salvo «nessuna modifica»):
   `npm run ciclo:guarda -- <id> --cartella LAVORO_DIR/<id> --file LAVORO_DIR/<id>/proposta.html`
-  scrive `schermo-proposta-desktop.png` e `schermo-proposta-mobile.png`, con gli stessi documenti
-  di oggi. Guardale con Read e confrontale con `schermo-attuale-*`: se la proposta rende la pagina
+  scrive `schermo-proposta-*.png` e `schermo-proposta-storia-*.png`, con gli stessi documenti e gli
+  stessi due sguardi di oggi. Guardale con Read e confrontale con `schermo-attuale-*`: se la proposta rende la pagina
   meno leggibile, o non risolve il problema di schermo che volevi risolvere, correggila e
   guardala di nuovo. Fai lo stesso con `figlio.html` (`--file …/figlio.html`). Nel changelog
   scrivi in una riga cosa hai visto sullo schermo prima e dopo.
@@ -172,7 +235,7 @@ solo se `segmentiFork` non è vuoto. Regole:
   `education: diploma, licenza media`). La pipeline rifiuta un segmento che non nomina un campo
   ammesso o che ne nomina uno spento;
 - la divergenza poggia su **almeno 2 persone distinte in ciascuno dei gruppi confrontati**, nella
-  finestra di stanotte o sommando le notti precedenti dai digest; il comportamento di una persona
+  finestra di stanotte o sommando le notti precedenti (`gruppi` di `storia-<id>.json`); il comportamento di una persona
   sola non è un segmento. Scrivi in `motivazione.txt` quante persone ci sono in ogni gruppo;
 - la pipeline lo concede solo se c'è posto, al massimo 4 rami vivi: se `riepilogo.json` elenca già
   4 rami, non chiederlo.

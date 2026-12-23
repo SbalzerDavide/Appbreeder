@@ -84,6 +84,8 @@ if (probeExists) {
   await p.fill('input[name="nickname"]', 'hc_probe')
   await p.fill('input[name="pin"]', env('SONDA_PIN') || '9999')
   await Promise.all([p.waitForURL(u => !u.pathname.startsWith('/login'), { timeout: 15000 }).catch(() => {}), p.click('button[type="submit"]')])
+  // La home reindirizza da sola al ramo: si aspetta che finisca, o la goto sotto viene interrotta.
+  await p.waitForLoadState('networkidle').catch(() => {})
   if (p.url().includes('/login')) { console.error('Login della sonda hc_probe fallito (SONDA_PIN?).'); await b.close(); process.exit(1) }
   for (const id of alive) {
     const errors = []

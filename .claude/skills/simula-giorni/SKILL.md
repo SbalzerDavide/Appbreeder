@@ -38,20 +38,20 @@ La notte non ha logica propria: usa i comandi deterministici `npm run ciclo:*` (
 
 ## Utenti simulati
 
-| nickname | PIN | sex | ageBand | education | profession |
-|---|---|---|---|---|---|
-| anna55 | 1955 | F | 55-64 | licenza media | non occupato |
-| chiara_p | 5872 | preferisco non dire | 25-34 | laurea magistrale | impiegato/ufficio |
-| fede_nc | 9345 | altro | 18-24 | laurea triennale | creativo/design |
-| giada_z | 2006 | F | 18-24 | diploma | studente |
-| luca_g | 8802 | M | 35-44 | diploma | tecnico/IT |
-| marta_b | 4471 | F | 25-34 | laurea magistrale | creativo/design |
-| piero_k | 7231 | M | 45-54 | laurea triennale | manager/imprenditore |
-| roberto_v | 1948 | M | 65+ | licenza media | altro |
-| silvia_m | 6640 | F | 35-44 | laurea magistrale | sanità |
-| tom_tom | 3141 | M | 25-34 | dottorato | istruzione |
+| nickname | PIN | sex | ageBand | education | profession | dispositivo |
+|---|---|---|---|---|---|---|
+| anna55 | 1955 | F | 55-64 | licenza media | non occupato | desktop |
+| chiara_p | 5872 | preferisco non dire | 25-34 | laurea magistrale | impiegato/ufficio | telefono |
+| fede_nc | 9345 | altro | 18-24 | laurea triennale | creativo/design | telefono |
+| giada_z | 2006 | F | 18-24 | diploma | studente | telefono |
+| luca_g | 8802 | M | 35-44 | diploma | tecnico/IT | desktop |
+| marta_b | 4471 | F | 25-34 | laurea magistrale | creativo/design | desktop |
+| piero_k | 7231 | M | 45-54 | laurea triennale | manager/imprenditore | telefono |
+| roberto_v | 1948 | M | 65+ | licenza media | altro | desktop |
+| silvia_m | 6640 | F | 35-44 | laurea magistrale | sanità | desktop |
+| tom_tom | 3141 | M | 25-34 | dottorato | istruzione | desktop |
 
-I valori sono quelli esatti di `lib/kernel/enums.ts`. Gli stessi dati sono in `registra-utenti.mjs`: se cambi un PIN o una persona, aggiorna tutti e tre i posti (e svuota il profilo di quell'utente).
+I valori sono quelli esatti di `lib/kernel/enums.ts`. Il dispositivo (`dispositivo` in `PERSONAS`) decide il context Playwright: telefono 390×844 con touch, desktop 1280×800; l'estratto lo vede in `dispositivi` e `visite`. Gli stessi dati sono in `registra-utenti.mjs`: se cambi un PIN o una persona, aggiorna tutti e tre i posti (e svuota il profilo di quell'utente).
 
 ## Procedura
 

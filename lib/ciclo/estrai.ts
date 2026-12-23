@@ -4,14 +4,16 @@ import type { Client } from '@libsql/client'
 import { dirRami } from '@/lib/kernel/semi/percorsi'
 import { caricaLibrerie } from '@/lib/kernel/semi/librerie'
 import { validaSeme, type Dichiarazione } from '@/lib/kernel/semi/validatore'
-import { SONDA } from './sonda'
+import { DOC_SENZA_SONDA, ID_SONDA, SONDA } from './sonda'
+import { storiaRamo, type StoriaRamo } from './storia'
 import { segmentiFork, type Caratteristica } from './segmenti'
+import { riassumiUso, type EventoUso, type Uso } from './uso'
 
 export type Demografia = { sex: string; age_band: string; education: string; profession: string }
 /** La demografia che l'agente vede: solo le caratteristiche attive (`CICLO_SEGMENTI_FORK`). */
 export type DemografiaVisibile = Partial<Demografia>
 
-export type EstrattoRamo = {
+export type EstrattoRamo = Uso & {
   id: string
   generazione: number
   sessioni: number
@@ -40,6 +42,8 @@ export type EstrattoRamo = {
 
 export type Estratto = {
   da: number; a: number; rami: EstrattoRamo[]; lobby: Record<string, number>; segmentiFork: Caratteristica[]
+  /** Tutta la vita di ogni ramo fino a stanotte, scritta in `storia-<id>.json`. */
+  storie: Record<string, StoriaRamo>
 }
 
 const SOGLIA_SESSIONI = 3
@@ -49,11 +53,7 @@ const RAGE_CLICK_MS = 5000
 const SESSIONE_BREVE_MS = 15000
 const MAX_ULTIMI = 20
 
-type Ev = {
-  session: string; user: string; branch: string | null; type: string
-  selector: string; text: string | null; path: string | null
-  len: number; ts: number; seq: number; at: number
-}
+type Ev = EventoUso & { branch: string | null; text: string | null; path: string | null }
 
 function leggiDichiarazione(id: string): Dichiarazione | null {
   const file = path.join(dirRami(), id, 'index.html')
@@ -67,6 +67,13 @@ function metaLen(meta: unknown, testo: string | null): number {
     if (m && typeof m.len === 'number') return m.len
   } catch { /* meta non valido */ }
   return testo?.length ?? 0
+}
+
+function leggiMeta(meta: unknown): Record<string, unknown> | null {
+  try {
+    const m = typeof meta === 'string' ? JSON.parse(meta) : null
+    return m && typeof m === 'object' && !Array.isArray(m) ? m : null
+  } catch { return null }
 }
 
 /** Ordine cronologico di un evento: tempo del client (o del server), poi seq, poi arrivo. */
@@ -93,20 +100,15 @@ async function leggiEventi(db: Client, sql: string, args: (string | number)[]): 
     text: row.text === null ? null : String(row.text),
     path: row.path === null ? null : String(row.path),
     len: metaLen(row.meta, row.text === null ? null : String(row.text)),
+    x: row.x === null || row.x === undefined ? null : Number(row.x),
+    y: row.y === null || row.y === undefined ? null : Number(row.y),
+    meta: leggiMeta(row.meta),
     ts: Number(row.client_ts ?? row.created_at), seq: Number(row.seq ?? 0), at: Number(row.created_at),
   }))
 }
 
-const COLONNE = `e.session_id, e.user_id, e.branch_id, e.type, e.selector, e.text, e.path, e.meta, e.client_ts, e.seq, e.created_at`
+const COLONNE = `e.session_id, e.user_id, e.branch_id, e.type, e.selector, e.text, e.x, e.y, e.path, e.meta, e.client_ts, e.seq, e.created_at`
 const SENZA_SONDA = `e.user_id NOT IN (SELECT id FROM users WHERE nickname = '${SONDA}')`
-/**
- * I documenti creati dalla sonda (health check) non sono memoria del ramo, a meno che una persona li
- * abbia poi modificati: allora sono stato condiviso (per esempio i pezzi di partenza che un seme posa
- * alla prima visita, e la prima visita è stata della sonda).
- */
-const ID_SONDA = `(SELECT id FROM users WHERE nickname = '${SONDA}')`
-const DOC_SENZA_SONDA = `(autore_utente NOT IN ${ID_SONDA} OR
-  (modificato_da_utente IS NOT NULL AND modificato_da_utente NOT IN ${ID_SONDA}))`
 
 async function documentiRamo(db: Client, ramo: string, da: number, a: number): Promise<EstrattoRamo['documenti']> {
   const colls = await db.execute({
@@ -211,6 +213,7 @@ function costruisciRamo(
     click, bozze, scroll, durate, errori,
     frustrazione: { rageClick, sessioniBrevi: durate.filter((d) => d.ms < SESSIONE_BREVE_MS).length },
     utenteSessione, demografia, segmentiFork: [...segmenti],
+    ...riassumiUso(evs),
   }
 }
 
@@ -259,12 +262,14 @@ export async function estraiFinestra(
   }
 
   const out: EstrattoRamo[] = []
+  const storie: Record<string, StoriaRamo> = {}
   for (const r of rami) {
     const id = String(r.id)
     const base = costruisciRamo(id, Number(r.current_generation), ultime.get(id) ?? null, perRamo.get(id) ?? [], demo, segmenti)
     out.push({ ...base, documenti: await documentiRamo(db, id, da, a) })
+    storie[id] = await storiaRamo(db, id, { da, a, segmenti })
   }
-  return { da, a, rami: out, lobby, segmentiFork: [...segmenti] }
+  return { da, a, rami: out, lobby, segmentiFork: [...segmenti], storie }
 }
 
 export type Riepilogo = {
@@ -277,13 +282,13 @@ export type Riepilogo = {
 }
 
 /**
- * Scrive `<dir>/riepilogo.json` ({ da, a, rami, lobby }) e `<dir>/estratto-<id>.json`, e restituisce
- * il riepilogo. Gli `estratto-*.json` già presenti vengono tolti: un'estrazione ripetuta non lascia
- * gli estratti dei rami nel frattempo archiviati.
+ * Scrive `<dir>/riepilogo.json` ({ da, a, rami, lobby }) e `<dir>/estratto-<id>.json` (la finestra)
+ * e `<dir>/storia-<id>.json` (tutta la vita del ramo), e restituisce il riepilogo. Quelli già
+ * presenti vengono tolti: un'estrazione ripetuta non lascia i file dei rami nel frattempo archiviati.
  */
 export function scriviEstratto(dir: string, estratto: Estratto): Riepilogo {
   fs.mkdirSync(dir, { recursive: true })
-  for (const f of fs.readdirSync(dir)) if (/^estratto-.*\.json$/.test(f)) fs.rmSync(path.join(dir, f))
+  for (const f of fs.readdirSync(dir)) if (/^(estratto|storia)-.*\.json$/.test(f)) fs.rmSync(path.join(dir, f))
   const riepilogo: Riepilogo = {
     da: estratto.da, a: estratto.a,
     rami: estratto.rami.map((r) => ({ id: r.id, sessioni: r.sessioni, utenti: r.utenti, sopraSoglia: r.sopraSoglia })),
@@ -293,6 +298,7 @@ export function scriviEstratto(dir: string, estratto: Estratto): Riepilogo {
   fs.writeFileSync(path.join(dir, 'riepilogo.json'), JSON.stringify(riepilogo, null, 2))
   for (const r of estratto.rami) {
     fs.writeFileSync(path.join(dir, `estratto-${r.id}.json`), JSON.stringify(r, null, 2))
+    fs.writeFileSync(path.join(dir, `storia-${r.id}.json`), JSON.stringify(estratto.storie[r.id], null, 1))
   }
   return riepilogo
 }

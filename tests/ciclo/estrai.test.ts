@@ -52,6 +52,17 @@ const pv = (s: string, u: string, b: string | null, at: number) =>
   ev({ s, u, b, type: 'pageview', path: b ? `/b/${b}` : '/lobby', at })
 
 describe('estraiFinestra', () => {
+  it('l\'uso del ramo è nell\'estratto: visita sul telefono e trascinamenti', async () => {
+    await utente('u1'); await utente('u2'); await ramo('a')
+    await ev({ s: 's1', u: 'u1', type: 'pageview', path: '/b/a', meta: { v: 'a1', sw: 390, w: 390, h: 844, touch: true }, at: 2000, seq: 0 })
+    await ev({ s: 's1', u: 'u1', type: 'drag', selector: '.g', meta: { v: 'a1', x2: 40, y2: 10 }, at: 2100, seq: 1 })
+    const { rami } = await estraiFinestra(db, { da: DA, a: A })
+    const r = rami.find((x) => x.id === 'a')!
+    expect(r.visite[0]).toMatchObject({ visita: 'a1', dispositivo: 'telefono', prime: ['drag .g'] })
+    expect(r.trascinamenti.totale).toBe(1)
+    expect(r.dispositivi).toMatchObject({ [Object.keys(r.dispositivi)[0]]: { telefono: 1, desktop: 0, schermi: ['390x844'] } })
+  })
+
   it('soglia: 3 sessioni da 2 utenti sì, da 1 utente no; fuori finestra e hc_probe ignorati', async () => {
     await utente('u1'); await utente('u2'); await utente('hc', 'hc_probe')
     await ramo('a'); await ramo('b'); await ramo('morto', 0, 'archived')

@@ -6,7 +6,7 @@ import { caricaLibrerie, FILE_LIBRERIE_PREDEFINITO } from '../kernel/semi/librer
 import { validaSeme } from '../kernel/semi/validatore'
 import { idValido } from '../kernel/semi/percorsi'
 import { createKernelClient } from '../kernel/db'
-import { guardaRamo } from './guarda'
+import { guardaRamo, rigaFoto } from './guarda'
 import { NOME_SEGRETO, type EseguiAgente } from './notte'
 
 /**
@@ -123,6 +123,7 @@ export function permesso(cwd: string, nome: string, input: Record<string, unknow
         if (!e.ok) return e
         if (!inCiclo(cwd, e.file)) return no('guarda legge e scrive solo dentro .ciclo/.')
       }
+      if (input.come !== undefined && typeof input.come !== 'string') return no('guarda: come vuole l\'id di una persona.')
       return { ok: true }
     }
     case 'Read':
@@ -202,21 +203,23 @@ export const agenteSdk: EseguiAgente = async (prompt, { cwd, modello }) => {
       tool(
         'guarda',
         'Mostra lo schermo: fotografa la pagina viva di un ramo (senza file) o una tua proposta (file), con i ' +
-          'documenti condivisi attuali del ramo, su desktop (1280×800) e telefono (390×844). Restituisce le immagini ' +
+          'documenti condivisi attuali del ramo, su desktop (1280×800) e telefono (390×844), come la vedono una persona nuova e quella con più storia ' +
+          '(-storia), o solo la persona di come (-persona). Restituisce le immagini con l\'altezza della pagina ' +
           'e le salva in cartella come schermo-attuale-*.png o schermo-<nome del file>-*.png. Cartella e file solo dentro .ciclo/.',
         {
           ramo: z.string().describe('Id del ramo, come in riepilogo.json.'),
           cartella: z.string().describe('Cartella dentro .ciclo/ dove salvare le immagini (di solito LAVORO_DIR/<id>).'),
           file: z.string().optional().describe('HTML proposto dentro .ciclo/; senza, la pagina viva del ramo.'),
+          come: z.string().optional().describe('Id interno di una persona, come in storia-<id>.json: la pagina con i suoi occhi.'),
         },
-        async ({ ramo, cartella, file }) => {
+        async ({ ramo, cartella, file, come }) => {
           const db = createKernelClient()
           try {
-            const immagini = await guardaRamo({ db, cwd, ramo, cartella, file })
+            const immagini = await guardaRamo({ db, cwd, ramo, cartella, file, come })
             return {
               content: [
-                { type: 'text', text: immagini.map((f) => path.relative(cwd, f)).join('\n') },
-                ...immagini.map((f) => ({ type: 'image' as const, data: fs.readFileSync(f).toString('base64'), mimeType: 'image/png' })),
+                { type: 'text', text: immagini.map((f) => rigaFoto(f, cwd)).join('\n') },
+                ...immagini.map((f) => ({ type: 'image' as const, data: fs.readFileSync(f.file).toString('base64'), mimeType: 'image/png' })),
               ],
             }
           } catch (e) {

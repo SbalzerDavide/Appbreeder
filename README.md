@@ -192,11 +192,21 @@ ogni ramo sopra soglia: prima di decidere, la pagina viva con tutti i documenti 
 dopo aver scritto la proposta, la proposta con gli stessi documenti, per correggerla se si legge
 peggio. Ogni volta su desktop (1280×800) e telefono (390×844).
 
-Le fotografie le fa `npm run ciclo:guarda -- <id> --cartella <dir in .ciclo/> [--file <proposta.html>]`
+Ogni pagina è vista da una persona nuova e da quella con più documenti nel ramo (`-storia`), perché
+ciò che un seme mostra solo a chi ha già lasciato qualcosa altrimenti non si vedrebbe.
+
+Le fotografie le fa `npm run ciclo:guarda -- <id> --cartella <dir in .ciclo/> [--file <proposta.html>] [--come <utente>]`
 (in cloud, lo strumento `guarda` dell'agente). La pagina gira in un Chromium senza server e senza
 login, con un `ramo` finto in memoria che legge una copia dei documenti: non scrive nel DB, non
 manda telemetria, non tocca il ramo. Le immagini restano in `.ciclo/…/<id>/schermo-*.png`. La
 costituzione tratta una pagina illeggibile come una frustrazione da correggere (priorità (a)).
+
+## La storia del ramo per l'agente
+
+Oltre ai dati della notte (`estratto-<id>.json`), `ciclo:estrai` scrive `storia-<id>.json`: notti,
+elementi, persone, gruppi e documenti dalla nascita del ramo. In una notte passano poche persone, e
+una differenza tra gruppi (quindi un fork) si può vedere solo sommando le notti. L'agente legge anche
+`lineage/<id>/STORICO.md`.
 
 ## Lo storico di ogni ramo
 

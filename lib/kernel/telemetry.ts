@@ -3,7 +3,9 @@ import { newId } from './ids'
 import { branchIdFromPath } from './branch-path'
 import { getBranch } from './branches'
 
-export const EVENT_TYPES = ['pageview', 'click', 'input', 'scroll', 'heartbeat', 'error'] as const
+export const EVENT_TYPES = ['pageview', 'click', 'input', 'scroll', 'heartbeat', 'error', 'drag', 'invio', 'pausa'] as const
+/** Tipi dell'uso (trascinamenti, invii, esitazioni): mai testo. */
+const TIPI_SENZA_TESTO = new Set(['drag', 'invio', 'pausa'])
 export type EventType = (typeof EVENT_TYPES)[number]
 
 export type RawEvent = {
@@ -43,6 +45,21 @@ const MAX_CLIENT_TS = 4_102_444_800_000 // 2100
 // seq oltre questa soglia è assurdo (nessuna pagina genera 10M eventi).
 const MAX_SEQ = 10_000_000
 
+/**
+ * Le chiavi di `meta` che lo script del kernel usa per l'uso, con la loro regola: un valore che non
+ * la rispetta si toglie (le altre chiavi restano, sotto il tetto di MAX_META_JSON).
+ */
+const intero = (min: number, max: number) => (v: unknown) =>
+  typeof v === 'number' && Number.isFinite(v) && Math.trunc(v) >= min && Math.trunc(v) <= max ? Math.trunc(v) : undefined
+const REGOLE_META: Record<string, (v: unknown) => unknown> = {
+  v: (v) => (typeof v === 'string' && /^[0-9a-f]{1,16}$/.test(v) ? v : undefined),
+  w: intero(1, 20_000), h: intero(1, 20_000), sw: intero(1, 20_000),
+  touch: (v) => (typeof v === 'boolean' ? v : undefined),
+  x2: intero(-100_000, 100_000), y2: intero(-100_000, 100_000),
+  ms: intero(0, 86_400_000),
+  come: (v) => (v === 'svuotato' || v === 'salvato' ? v : undefined),
+}
+
 function asNumber(v: unknown): number | undefined {
   return typeof v === 'number' && Number.isFinite(v) ? Math.trunc(v) : undefined
 }
@@ -74,6 +91,11 @@ export function validateEvent(input: unknown): RawEvent | null {
   let meta = (typeof o.meta === 'object' && o.meta !== null) ? { ...(o.meta as Record<string, unknown>) } : {}
   // Il testo vive solo nella colonna text: un eventuale duplicato in meta viene scartato.
   delete meta.text
+  for (const [k, regola] of Object.entries(REGOLE_META)) {
+    if (!(k in meta)) continue
+    const v = regola(meta[k])
+    if (v === undefined) delete meta[k]; else meta[k] = v
+  }
 
   if (type === 'input') {
     // Testo digitato (valore del campo al momento dell'evento) + lunghezza reale del valore.
@@ -83,6 +105,12 @@ export function validateEvent(input: unknown): RawEvent | null {
     ev.len = normalizedLen
     meta.len = normalizedLen
     ev.text = text ? text : null
+  } else if (TIPI_SENZA_TESTO.has(type)) {
+    // Uso: nessun testo; per l'invio, la lunghezza della bozza inviata.
+    if ('len' in meta) {
+      const len = intero(0, MAX_LEN)(meta.len)
+      if (len === undefined) delete meta.len; else meta.len = len
+    }
   } else {
     // Testo dell'elemento cliccato, messaggio d'errore, profondità di scroll.
     const text = asString(o.text, MAX_TEXT)

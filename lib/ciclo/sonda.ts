@@ -43,3 +43,12 @@ export async function assicuraSonda(db: Client, pin: string = pinSonda()): Promi
     if (!(e instanceof NicknameTakenError)) throw e
   }
 }
+
+/**
+ * I documenti creati dalla sonda (health check) non sono memoria del ramo, a meno che una persona li
+ * abbia poi modificati: allora sono stato condiviso (per esempio i pezzi di partenza che un seme posa
+ * alla prima visita, e la prima visita è stata della sonda).
+ */
+export const ID_SONDA = `(SELECT id FROM users WHERE nickname = '${SONDA}')`
+export const DOC_SENZA_SONDA = `(autore_utente NOT IN ${ID_SONDA} OR
+  (modificato_da_utente IS NOT NULL AND modificato_da_utente NOT IN ${ID_SONDA}))`

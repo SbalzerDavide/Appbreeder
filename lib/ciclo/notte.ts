@@ -132,7 +132,7 @@ export function promptDigest(progetto: string, lavoro: string, giorno: number): 
     '(i percorsi relativi partono da PROGETTO). Consegna la risposta finale secondo lo schema.\n\n' +
     'Nota: in questo ambiente usa lo strumento valida_seme al posto del comando npm ' +
     '(`npm run valida-seme`): gli passi il percorso del file, risponde con errori e avvisi. ' +
-    'Allo stesso modo usa lo strumento guarda al posto di `npm run ciclo:guarda` (ramo, cartella, file): ' +
+    'Allo stesso modo usa lo strumento guarda al posto di `npm run ciclo:guarda` (ramo, cartella, file, come): ' +
     'ti restituisce direttamente le immagini dello schermo. ' +
     'Non hai una shell: per copiare un file leggilo e riscrivilo con lo strumento di scrittura, ' +
     'che può scrivere solo dentro .ciclo/. Con Grep non usare il parametro glob; restringi con path.'

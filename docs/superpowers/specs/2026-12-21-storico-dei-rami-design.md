@@ -74,6 +74,8 @@ alla generazione di nascita (`born_generation`), se è ancora nella lineage del 
 L'agente notturno **non** legge lo storico: il prompt non cambia (scelta di Davide, per non
 alterare il comportamento da osservare).
 
+**Aggiornamento 2026-12-23:** su richiesta di Davide ora lo legge, insieme a `storia-<id>.json`.
+
 ## 4. Test
 
 - notti sotto soglia, sopra soglia senza esito, con generazione; attribuzione degli esiti alla

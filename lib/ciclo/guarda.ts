@@ -4,6 +4,7 @@ import type { Client } from '@libsql/client'
 import { chromium } from '@playwright/test'
 import { ambienteBrowser } from './ambiente'
 import { dirRami, idValido } from '../kernel/semi/percorsi'
+import { ID_SONDA } from './sonda'
 
 /**
  * Lo schermo per l'agente notturno: una fotografia di una pagina (il ramo vivo o una proposta) con
@@ -26,8 +27,26 @@ export type DocAnteprima = {
 
 export type Documenti = Record<string, DocAnteprima[]>
 
-/** Tutti i documenti di un ramo, per collezione, dal più vecchio (sonda compresa: è sullo schermo). */
-export async function documentiAnteprima(db: Client, ramo: string): Promise<Documenti> {
+/** Chi guarda quando non è nessuno in particolare: una persona nuova, senza documenti suoi. */
+export const NUOVA = 'anteprima'
+
+/** La persona con più documenti creati o aggiornati nel ramo (sonda esclusa), o null se non ce n'è. */
+export async function personaConPiuStoria(db: Client, ramo: string): Promise<string | null> {
+  const r = (await db.execute({
+    sql: `SELECT u, COUNT(*) AS n FROM (
+            SELECT collezione, id, autore_utente AS u FROM documenti WHERE ramo = ?
+            UNION SELECT collezione, id, modificato_da_utente AS u FROM documenti WHERE ramo = ? AND modificato_da_utente IS NOT NULL)
+          WHERE u NOT IN ${ID_SONDA} GROUP BY u ORDER BY n DESC, u LIMIT 1`,
+    args: [ramo, ramo],
+  })).rows[0]
+  return r ? String(r.u) : null
+}
+
+/**
+ * Tutti i documenti di un ramo, per collezione, dal più vecchio (sonda compresa: è sullo schermo).
+ * `chi`: la persona che guarda; i documenti che ha creato hanno `mio: true`, come nel kernel.
+ */
+export async function documentiAnteprima(db: Client, ramo: string, chi: string = NUOVA): Promise<Documenti> {
   const righe = (await db.execute({
     sql: `SELECT collezione, id, dati, autore_utente, creato_a, modificato_da_utente, modificato_a
           FROM documenti WHERE ramo = ? ORDER BY collezione, creato_a, id`,
@@ -41,7 +60,7 @@ export async function documentiAnteprima(db: Client, ramo: string): Promise<Docu
       id: String(r.id),
       dati,
       autore: String(r.autore_utente),
-      mio: false,
+      mio: String(r.autore_utente) === chi,
       creato_a: Number(r.creato_a),
       modificato_da: r.modificato_da_utente === null ? null : String(r.modificato_da_utente),
       modificato_a: r.modificato_a === null ? null : Number(r.modificato_a),
@@ -54,12 +73,12 @@ export async function documentiAnteprima(db: Client, ramo: string): Promise<Docu
  * Il sorgente di uno script che definisce `window.ramo` con l'API del contratto, servita da una
  * copia in memoria dei documenti. Stessa semantica del kernel per ordine, limite, `dopo` ed errori.
  */
-export function scriptRamoFinto(documenti: Documenti): string {
+export function scriptRamoFinto(documenti: Documenti, chi: string = NUOVA): string {
   // `<` come escape: i dati scritti dalle persone non possono chiudere lo <script>.
   const dati = JSON.stringify(documenti).replace(/</g, '\\u003c')
   return `(function (w) {
   var colls = ${dati};
-  var io = 'anteprima';
+  var io = ${JSON.stringify(chi).replace(/</g, '\\u003c')};
   var orologio = Date.now();
   function errore(codice) { var e = new Error(codice); e.codice = codice; return Promise.reject(e) }
   function copia(x) { return JSON.parse(JSON.stringify(x)) }
@@ -108,8 +127,8 @@ export function scriptRamoFinto(documenti: Documenti): string {
 }
 
 /** La pagina con il ramo finto inserito subito dopo `<head>`, prima di ogni script del seme. */
-export function conRamoFinto(html: string, documenti: Documenti): string {
-  const tag = `<script>${scriptRamoFinto(documenti)}</script>`
+export function conRamoFinto(html: string, documenti: Documenti, chi: string = NUOVA): string {
+  const tag = `<script>${scriptRamoFinto(documenti, chi)}</script>`
   const m = /<head(\s[^>]*)?>/i.exec(html)
   if (!m) return tag + html
   const fine = m.index + m[0].length
@@ -133,16 +152,18 @@ const TIPI: Record<string, string> = {
  * Fotografa `html` con i `documenti` e scrive `<uscita>-desktop.png` e `<uscita>-mobile.png`.
  * Non serve il server dell'app: `/kernel/*` (font) arriva dai file di `pubblica` (la cartella
  * `public/` dell'engine), ogni altra richiesta alla stessa origine riceve 404 e le librerie
- * ammesse arrivano dai loro CDN. Restituisce i percorsi delle immagini.
+ * ammesse arrivano dai loro CDN. `chi` è la persona che guarda. Restituisce le immagini con l'altezza
+ * vera della pagina, anche quando la fotografia è tagliata a ALTEZZA_MASSIMA.
  */
-export async function guardaPagina(opz: { html: string; documenti: Documenti; uscita: string; pubblica?: string }): Promise<string[]> {
+export type Foto = { file: string; altezza: number; schermate: number }
+export async function guardaPagina(opz: { html: string; documenti: Documenti; uscita: string; pubblica?: string; chi?: string }): Promise<Foto[]> {
   const pubblica = path.resolve(opz.pubblica ?? 'public')
-  const pagina = conRamoFinto(opz.html, opz.documenti)
+  const pagina = conRamoFinto(opz.html, opz.documenti, opz.chi)
   fs.mkdirSync(path.dirname(path.resolve(opz.uscita)), { recursive: true })
   // Il seme gira in questo browser: niente segreti nel suo ambiente (vedi ambiente.ts).
   const browser = await chromium.launch({ env: ambienteBrowser(process.env) })
   try {
-    const immagini: string[] = []
+    const immagini: Foto[] = []
     for (const s of SCHERMI) {
       const mobile = s.nome === 'mobile'
       const contesto = await browser.newContext({ viewport: { width: s.width, height: s.height }, isMobile: mobile, hasTouch: mobile })
@@ -164,7 +185,7 @@ export async function guardaPagina(opz: { html: string; documenti: Documenti; us
         const altezza = await page.evaluate(() => document.documentElement.scrollHeight)
         const file = `${opz.uscita}-${s.nome}.png`
         await page.screenshot({ path: file, fullPage: true, clip: { x: 0, y: 0, width: s.width, height: Math.min(Math.max(altezza, s.height), ALTEZZA_MASSIMA) } })
-        immagini.push(file)
+        immagini.push({ file, altezza, schermate: Math.round((altezza / s.height) * 10) / 10 })
       } finally {
         await contesto.close()
       }
@@ -184,9 +205,12 @@ function inCiclo(cwd: string, p: string): boolean {
 /**
  * Lo schermo di un ramo per l'agente: la pagina viva (`file` assente) o una proposta (`file`, un
  * HTML dentro `.ciclo/`), con i documenti attuali del ramo. Scrive in `cartella` (dentro `.ciclo/`)
- * `schermo-attuale-*.png` o `schermo-<nome del file>-*.png`, e ne restituisce i percorsi.
+ * `schermo-attuale-*.png` o `schermo-<nome del file>-*.png`, come lo vede una persona nuova, e
+ * `schermo-…-storia-*.png`, come lo vede chi ha più documenti nel ramo: ciò che la pagina mostra solo
+ * a chi ha già lasciato qualcosa non si vede altrimenti. Con `come` (id interno di una persona) solo
+ * `schermo-…-persona-*.png`, con i suoi occhi. Lo stato `ramo.locale` è sempre vuoto.
  */
-export async function guardaRamo(opz: { db: Client; cwd: string; ramo: string; cartella: string; file?: string; env?: Record<string, string | undefined> }): Promise<string[]> {
+export async function guardaRamo(opz: { db: Client; cwd: string; ramo: string; cartella: string; file?: string; come?: string; env?: Record<string, string | undefined> }): Promise<Foto[]> {
   if (!idValido(opz.ramo)) throw new Error(`Id di ramo non valido: ${opz.ramo}.`)
   if (!inCiclo(opz.cwd, opz.cartella)) throw new Error(`La cartella delle fotografie deve stare dentro .ciclo/: ${opz.cartella}.`)
   let html: string
@@ -202,10 +226,31 @@ export async function guardaRamo(opz: { db: Client; cwd: string; ramo: string; c
     if (!fs.existsSync(file)) throw new Error(`Il ramo ${opz.ramo} non ha un file vivo (${file}).`)
     html = fs.readFileSync(file, 'utf8')
   }
-  return guardaPagina({
-    html,
-    documenti: await documentiAnteprima(opz.db, opz.ramo),
-    uscita: path.join(path.resolve(opz.cwd, opz.cartella), `schermo-${nome}`),
-    pubblica: path.join(opz.cwd, 'public'),
-  })
+  const sguardi: { chi: string; suffisso: string }[] = []
+  if (opz.come !== undefined) {
+    const c = await opz.db.execute({ sql: `SELECT 1 FROM users WHERE id = ? AND id NOT IN ${ID_SONDA}`, args: [opz.come] })
+    if (c.rows.length === 0) throw new Error(`Persona sconosciuta: ${opz.come}.`)
+    sguardi.push({ chi: opz.come, suffisso: '-persona' })
+  } else {
+    sguardi.push({ chi: NUOVA, suffisso: '' })
+    const storica = await personaConPiuStoria(opz.db, opz.ramo)
+    if (storica) sguardi.push({ chi: storica, suffisso: '-storia' })
+  }
+  const immagini: Foto[] = []
+  for (const { chi, suffisso } of sguardi) {
+    immagini.push(...await guardaPagina({
+      html,
+      documenti: await documentiAnteprima(opz.db, opz.ramo, chi),
+      uscita: path.join(path.resolve(opz.cwd, opz.cartella), `schermo-${nome}${suffisso}`),
+      pubblica: path.join(opz.cwd, 'public'),
+      chi,
+    }))
+  }
+  return immagini
+}
+
+/** Una riga per l'agente: il file e quanto è lunga la pagina. */
+export function rigaFoto(f: Foto, cwd?: string): string {
+  const tagliata = f.altezza > ALTEZZA_MASSIMA ? `, fotografia tagliata a ${ALTEZZA_MASSIMA} px` : ''
+  return `${cwd ? path.relative(cwd, f.file) : f.file} (pagina alta ${f.altezza} px, ${f.schermate} schermate${tagliata})`
 }

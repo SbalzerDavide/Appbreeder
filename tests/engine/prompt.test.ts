@@ -23,6 +23,21 @@ describe('prompt dell\'engine', () => {
     expect(leggi(p).trim().length).toBeGreaterThan(0)
   })
 
+  it('digest.md descrive le sezioni dell\'uso; la costituzione le conta tra i segnali', () => {
+    const testo = leggi(file.digest)
+    for (const k of ['visite', 'visiteTotali', 'dispositivi', 'percorsi', 'campi', 'trascinamenti', 'esitazioni', 'esitazioniTotali'])
+      expect(testo).toContain('`' + k + '`')
+    const costituzione = leggi(file.costituzione)
+    for (const k of ['visite', 'dispositivo', 'percorsi', 'abbandonat', 'trascinament', 'esitazion']) expect(costituzione).toContain(k)
+  })
+
+  it('digest.md dà all\'agente la storia del ramo, lo storico e la pagina vista da chi ha una storia', () => {
+    const testo = leggi(file.digest)
+    for (const k of ['storia-<id>.json', 'STORICO.md', 'schermo-attuale-storia-mobile.png', '--come <utente>',
+      '`notti`', '`elementi`', '`persone`', '`gruppi`']) expect(testo).toContain(k)
+    expect(leggi(file.costituzione)).toContain('per chi nel ramo ha già una storia')
+  })
+
   it('digest.md dichiara le variabili attese', () => {
     const testo = leggi(file.digest)
     expect(testo).toContain('Variabili:')

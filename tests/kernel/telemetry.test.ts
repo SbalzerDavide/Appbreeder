@@ -7,6 +7,23 @@ let teardown: (() => void) | null = null
 afterEach(() => { teardown?.(); teardown = null })
 
 describe('validateEvent', () => {
+  it('accetta drag, invio e pausa, scartandone il testo', () => {
+    for (const type of ['drag', 'invio', 'pausa']) expect(validateEvent({ type, text: 'segreto', selector: '#a' })).toMatchObject({ type, selector: '#a' })
+    expect(validateEvent({ type: 'invio', text: 'segreto' })!.text).toBeUndefined()
+  })
+  it('meta dell\'uso: v esadecimale 1-16, interi plausibili, touch booleano; i valori fuori regola si tolgono', () => {
+    const e = validateEvent({ type: 'pageview', meta: { v: 'ZZ<script>', w: -5, h: 844, sw: 390, touch: 'sì' } })!
+    expect(e.meta).toEqual({ h: 844, sw: 390 })
+    expect(validateEvent({ type: 'pageview', meta: { v: 'a1b2', w: 390, h: 844, sw: 390, touch: true } })!.meta)
+      .toEqual({ v: 'a1b2', w: 390, h: 844, sw: 390, touch: true })
+    expect(validateEvent({ type: 'drag', meta: { v: 'a1b2', x2: 40, y2: 10, ms: 300 } })!.meta).toEqual({ v: 'a1b2', x2: 40, y2: 10, ms: 300 })
+    expect(validateEvent({ type: 'drag', meta: { x2: 1e9, ms: -1 } })!.meta).toBeUndefined()
+    expect(validateEvent({ type: 'invio', meta: { len: 4, come: 'salvato' } })!.meta).toEqual({ len: 4, come: 'salvato' })
+    expect(validateEvent({ type: 'invio', meta: { come: 'altro' } })!.meta).toBeUndefined()
+    expect(validateEvent({ type: 'pausa', meta: { ms: 9000.7 } })!.meta).toEqual({ ms: 9000 })
+    expect(validateEvent({ type: 'click', meta: { v: 'abcdef0123456789a' } })!.meta).toBeUndefined()
+  })
+
   it('accetta un click valido', () => {
     const e = validateEvent({ type: 'click', selector: 'button', text: 'ciao', x: 10, y: 20 })
     expect(e).toMatchObject({ type: 'click', selector: 'button', text: 'ciao' })
